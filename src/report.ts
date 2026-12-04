@@ -45,6 +45,19 @@ export function sourceLink(r: Pick<Request, 'repository' | 'head' | 'mergeBase'>
   return `[${escape(f.location.path)}:${f.location.start}-${f.location.end}](https://github.com/${r.repository}/blob/${sha}/${encoded}#L${f.location.start}-L${f.location.end})`;
 }
 
+const findingDetails = (f: Finding) => [
+  ['Problem', f.problem], ['Trigger', f.trigger], ['Impact', f.impact], ['Suggested correction', f.suggestion],
+] as const;
+
+export function renderInlineFinding(r: Pick<Request, 'repository' | 'head' | 'mergeBase'>, f: Finding) {
+  const limit = 1500;
+  const details = findingDetails(f).map(([label, text]) => {
+    const summary = text.length <= limit ? text : text.slice(0, limit).replace(/\s+\S*$/, '') + '…';
+    return `**${label}:** ${prose(summary)}`;
+  });
+  return [`**${f.priority} - ${prose(f.title)}**`, ...details, sourceLink(r, f)].join('\n\n');
+}
+
 // Grammar v1 is deliberately restricted to GitHub-compatible, non-interactive
 // flowcharts and sequence messages. This parser is versioned with the bot, and
 // emits only the accepted source; it never executes Mermaid/HTML directives.
@@ -75,8 +88,8 @@ export function diagram(input?: string): string | null {
 }
 
 export function renderReport(request: Request, result: Result | null, manifest: Manifest | null,
-  options: { notes?: string[]; currentHead?: string; maxBytes?: number; sessionUrl?: string; sharingEnabled?: boolean; sessionSyncPending?: boolean;
-    model?: string; modelError?: string } = {}): { body: string; request: Request } {
+  options: { notes?: string[]; currentHead?: string; currentBase?: string; maxBytes?: number; sessionUrl?: string; sharingEnabled?: boolean;
+    sessionSyncPending?: boolean; model?: string; modelError?: string; reviewId?: number; inlineNotice?: string } = {}): { body: string; request: Request } {
   const model = options.model ? ModelId.parse(options.model) : undefined;
   const r = RequestSchema.parse(request);
   if (options.sessionUrl) SessionUrl.parse(options.sessionUrl);
@@ -92,12 +105,18 @@ export function renderReport(request: Request, result: Result | null, manifest: 
     let body = `${marker(r)}\n## ToFaRev review — ${r.state}\n\n`;
     if (r.head) body += `Reviewed [${r.head.slice(0, 12)}](https://github.com/${r.repository}/commit/${r.head})${model ? ` with \`${model}\`` : ''} · `;
     if (options.sessionUrl) body += `[Session log](${options.sessionUrl}) · `;
-    body += `[Workflow run](${r.runUrl})\n\n`;
+    body += `[Workflow run](${r.runUrl})`;
+    if (Number.isSafeInteger(options.reviewId) && options.reviewId! > 0) {
+      body += ` · [Inline review](https://github.com/${r.repository}/pull/${r.pr}#pullrequestreview-${options.reviewId})`;
+    }
+    body += '\n\n';
     if (options.sessionUrl && options.sessionSyncPending) body += 'The live session link is retained. Final report synchronization could not be confirmed; finding details are included below.\n\n';
     if (options.currentHead && options.currentHead !== r.head) body += '**Newer commits are present; they were not reviewed.**\n\n';
+    if (options.currentBase && options.currentBase !== r.base) body += '**The target branch moved. This report uses the recorded comparison.**\n\n';
     if (r.state === 'partial') body += '**Partial review. The findings below do not cover all changes.**\n\n';
     if (r.state === 'failed') body += '**Review could not be completed. This is not a clean review.**\n\n';
     if (options.modelError) body += `${prose(options.modelError)}\n\n`;
+    if (options.inlineNotice) body += `${prose(options.inlineNotice)}\n\n`;
     if (omitted) body += `**${omitted} findings omitted to fit the comment size limit.**\n\n`;
     if (findings.length) {
       body += '| Finding | Location |\n| --- | --- |\n';
@@ -105,13 +124,14 @@ export function renderReport(request: Request, result: Result | null, manifest: 
       body += '\n## Detailed findings:\n\n';
       for (const f of findings) {
         body += `<details>\n<summary>${f.priority} - ${prose(f.title)}</summary>\n\n**Location:** ${sourceLink(r, f)}\n\n`;
-        for (const [label, content] of [['Problem', f.problem], ['Trigger', f.trigger], ['Impact', f.impact], ['Suggested correction', f.suggestion]]) {
-          body += `**${label}:** ${prose(content!)}\n\n`;
+        for (const [label, content] of findingDetails(f)) {
+          body += `**${label}:** ${prose(content)}\n\n`;
         }
         const d = diagram(f.diagram); if (d) body += `\`\`\`mermaid\n${d}\n\`\`\`\n\n`;
         body += '</details>\n\n';
       }
-    } else if (checked && !omitted) body += r.state === 'completed' ? 'No actionable findings were found within the reviewed scope.\n\n' : 'No validated findings are available within the incomplete reviewed scope.\n\n';
+    } else if (checked && !omitted) body += options.reviewId ? 'See the inline review for the previously published findings.\n\n'
+      : r.state === 'completed' ? 'No actionable findings were found within the reviewed scope.\n\n' : 'No validated findings are available within the incomplete reviewed scope.\n\n';
     if (!options.sessionUrl && options.sharingEnabled) body += 'Review session link unavailable. Finding details are included above when available.\n\n';
     body += '<details>\n<summary>review conditions</summary>\n\nSource inspection only; PR code, tests, and benchmarks were not executed.\n\n';
     if (notes.length) {

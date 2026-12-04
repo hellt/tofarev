@@ -8,9 +8,6 @@ on:
       bot_ref:
         required: true
         type: string
-      app_client_id:
-        required: true
-        type: string
       trusted_config:
         description: Validated JSON configuration; use defaults for Containerlab.
         type: string
@@ -18,7 +15,7 @@ on:
     secrets:
       TOFAREV_API_KEY:
         required: true
-      TOFAREV_APP_PRIVATE_KEY:
+      TOFAREV_BOT_TOKEN:
         required: true
       TOFAREV_PAGES_DEPLOY_KEY:
         description: SSH deploy key with write access to the session Pages repository.
@@ -34,8 +31,8 @@ jobs:
     timeout-minutes: 360
     outputs:
       ready: ${{ steps.prepare.outputs.ready }}
-      # Model selector from `/tofarev review model=...`, validated by the prepare step.
       model: ${{ steps.prepare.outputs.model }}
+      model_id: ${{ steps.prepare.outputs.model_id }}
     env:
       TOFAREV_CONFIG: /tmp/tofarev-trusted-config.json
     steps:
@@ -58,22 +55,11 @@ jobs:
       - name: Authorize comment
         id: admission
         run: node dist/src/cli.js admit
-      - name: Create preparation App token
-        if: steps.admission.outputs.accepted == 'true'
-        id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ inputs.app_client_id }}
-          private-key: ${{ secrets.TOFAREV_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-          permission-pull-requests: write
-      - name: Prepare recorded source and status comment
+      - name: Prepare review or answer help
         if: steps.admission.outputs.accepted == 'true'
         id: prepare
         env:
-          TOFAREV_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          TOFAREV_GITHUB_TOKEN: ${{ secrets.TOFAREV_BOT_TOKEN }}
         run: node dist/src/cli.js prepare .work
       - name: Preserve trusted preparation context
         if: steps.prepare.outputs.ready == 'true'
@@ -128,6 +114,7 @@ jobs:
           TOFAREV_API_KEY: ${{ secrets.TOFAREV_API_KEY }}
           TRUSTED_CONFIG: ${{ inputs.trusted_config }}
           TOFAREV_MODEL: ${{ needs.prepare.outputs.model }}
+          TOFAREV_MODEL_ID: ${{ needs.prepare.outputs.model_id }}
         run: |
           printf '%s' "$TRUSTED_CONFIG" > .work/config.json
           mkdir -p .work/session
@@ -141,7 +128,7 @@ jobs:
             --mount type=bind,src="$PWD/.work/config.json",dst=/config.json,readonly \
             --mount type=bind,src="$PWD/.work/session",dst=/session \
               --env TOFAREV_SESSION_DIR=/session --env TOFAREV_PROGRESS_DIR=/session --env TOFAREV_STOP_AT \
-            --env TOFAREV_API_KEY --env TOFAREV_MODEL --env TOFAREV_CONFIG=/config.json \
+            --env TOFAREV_API_KEY --env TOFAREV_MODEL --env TOFAREV_MODEL_ID --env TOFAREV_CONFIG=/config.json \
               tofarev-reviewer review /source > .work/result.json 2> .work/reviewer.log
             echo "$?" > .work/reviewer.exit
           ) > /dev/null 2>&1 &
@@ -239,20 +226,10 @@ jobs:
         with:
           name: tofarev-session-${{ github.run_id }}-${{ github.run_attempt }}
           path: .work/session
-      - name: Create status App token
-        if: steps.session.outputs.ready == 'true'
-        id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ inputs.app_client_id }}
-          private-key: ${{ secrets.TOFAREV_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-pull-requests: write
       - name: Publish live session link
         if: steps.session.outputs.ready == 'true'
         env:
-          TOFAREV_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          TOFAREV_GITHUB_TOKEN: ${{ secrets.TOFAREV_BOT_TOKEN }}
         run: node dist/src/cli.js progress .work/prepared .work/session/session-link.json
   publish:
     needs: [prepare, review, progress]
@@ -297,18 +274,8 @@ jobs:
         env:
           TOFAREV_PAGES_DEPLOY_KEY: ${{ secrets.TOFAREV_PAGES_DEPLOY_KEY }}
         run: node dist/src/cli.js publish-session .work/session/snapshot.json > .work/session-link.json
-      - name: Create finalization App token
-        id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ inputs.app_client_id }}
-          private-key: ${{ secrets.TOFAREV_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-          permission-pull-requests: write
       - name: Validate and update the existing bot comment
         env:
-          TOFAREV_GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          TOFAREV_GITHUB_TOKEN: ${{ secrets.TOFAREV_BOT_TOKEN }}
           TOFAREV_REVIEW_STATUS: ${{ needs.review.result }}
         run: node dist/src/cli.js publish .work/prepared .work/result/result.json .work/session-link.json

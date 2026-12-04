@@ -1,10 +1,10 @@
 # PR review
 
-ToFaRev reviews recorded changes and the surrounding repository code. The policy covers regressions, missing documentation and schema updates, and unnecessary complexity. For a missing counterpart, the finding points to the introducing code and names the missing update.
+ToFaRev reviews recorded changes and the surrounding repository code. For state or ownership changes, Pi traces relevant paths across Containerlab's lifecycle commands. It checks upgrades, retries, and shared resources. The policy also checks documentation, topology schema, and unnecessary complexity.
 
-The system policy comes from `prompts/containerlab-review.md`. The request marker records its SHA-256 hash. Pi receives the policy and result contract as system instructions and the diff as separate input. Repository review rules are read from the recorded target-base commit. [Source context](source-context.md)
+The system policy comes from `prompts/containerlab-review.md`. The request marker records the SHA-256 hash of the policy and result contract. Pi receives both as system instructions and the diff as separate input. ToFaRev reads the repository review standards from the recorded target-base commit. [Source context](source-context.md)
 
-ToFaRev passes every reviewable changed range to Pi, which can read or search related source. Findings use the original file, revision, and line range. The parent validates each result and offers one same-session repair when needed. It retains findings and completed ranges independently of Pi's compaction summaries.
+Pi returns one structured result per diff range. Findings use the original file, revision, and line range. The reviewer validates each result and offers one repair in the same session when needed. It keeps findings and completed ranges outside Pi's compaction summaries. The report renderer uses those validated findings for GitHub and the session export.
 
 Review uses the model's native context window and repeats compaction as needed. The runner continues to the end of the recorded diff when Pi returns an early response. If interrupted after a usable result, the report includes available findings and describes unfinished scope. The publisher owns comment formatting, GitHub metadata, and source links. [Runtime](runtime.md) · [Report previews](reports.md)
 

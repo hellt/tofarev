@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config, apiKey, MODEL, ENDPOINT } from './config.js';
 import { review } from './review.js';
+import { policyHash } from './review-policy.js';
 import type { Finding, Manifest, Result } from './types.js';
 
 export type Case = { name: string; before: Record<string, string>; after: Record<string, string>;
@@ -26,17 +27,32 @@ export const cases: Case[] = [
     after: { 'core/name.go': 'package core\nimport "strings"\n// ponytail: Keep this one-off CLI normalization inline; the other helper lowercases identifiers and would change case-sensitive node names.\nfunc name(s string) string { return strings.TrimSpace(s) }\nfunc normalized(s string) string { return strings.ToLower(strings.TrimSpace(s)) }\n' }, expected: [] },
   { name: 'duplicate-root-causes', before: { 'core/ratio.go': 'package core\nfunc ratio(a,b int) int { if b==0{return 0};return a/b }\nfunc nodeRatio(n int) int {return ratio(10,n)}\nfunc linkRatio(n int) int {return ratio(20,n)}\n' },
     after: { 'core/ratio.go': 'package core\nfunc ratio(a,b int) int { return a/b }\nfunc nodeRatio(n int) int {return ratio(10,n)}\nfunc linkRatio(n int) int {return ratio(20,n)}\n' }, expected: [{ path: 'core/ratio.go', pattern: 'zero|divi|panic', priorities: ['P2'] }] },
+  { name: 'shared-ownership-upgrade', before: {
+    'core/ports.go': 'package core\ntype Port struct { Name, Owner string; Legacy bool }\ntype Lab struct { Name string; Ports map[string]bool }\n',
+    'core/apply.go': 'package core\n// Older port markers omit the lab name. Two labs can share a bridge.\nfunc ownsForApply(l Lab, p Port) bool { return p.Owner == l.Name || (p.Legacy && l.Ports[p.Name]) }\n',
+    'core/destroy.go': 'package core\n// Remove the ports this lab owns from its bridges.\nfunc ownsForDestroy(l Lab, p Port) bool { return p.Owner == l.Name }\n',
+  }, after: { 'core/destroy.go': 'package core\n// Remove the ports this lab owns from its bridges.\nfunc ownsForDestroy(l Lab, p Port) bool { return p.Owner == l.Name || p.Legacy }\n' },
+  expected: [{ path: 'core/destroy.go', pattern: 'legacy|owner|shared', priorities: ['P1', 'P2'] }] },
+  { name: 'user-managed-bridge', before: {
+    'nodes/ovs/bridge.go': 'package ovs\ntype Bridge struct { Managed, ForwardBPDU bool }\nfunc configure(b *Bridge) { if b.Managed { b.ForwardBPDU = true } }\n',
+    'docs/bridge.md': 'Deploy reuses an existing user-managed bridge with its current settings.\n',
+  }, after: { 'nodes/ovs/bridge.go': 'package ovs\ntype Bridge struct { Managed, ForwardBPDU bool }\nfunc configure(b *Bridge) { b.ForwardBPDU = true }\n' },
+  expected: [{ path: 'nodes/ovs/bridge.go', pattern: 'BPDU|managed|existing', priorities: ['P2', 'P3'] }] },
   { name: 'no-defect', before: { 'core/add.go': 'package core\nfunc add(a,b int) int {return a+b}\n' },
     after: { 'core/add.go': 'package core\n// add returns the sum.\nfunc add(a,b int) int {return a+b}\n' }, expected: [] },
 ];
 export function score(test: Case, result: Result | null) {
   const remaining = [...(result?.findings ?? [])]; let matched = 0, severity = 0;
+  const supports = (expected: Case['expected'][number], finding: Finding) =>
+    finding.location.path === expected.path && new RegExp(expected.pattern, 'i').test(`${finding.title} ${finding.problem} ${finding.impact}`);
   for (const expected of test.expected) {
-    const i = remaining.findIndex(f => f.location.path === expected.path && new RegExp(expected.pattern, 'i').test(`${f.title} ${f.problem} ${f.impact}`));
+    const i = remaining.findIndex(f => supports(expected, f));
     if (i >= 0) { const [f] = remaining.splice(i, 1); matched++; if (expected.priorities.includes(f!.priority)) severity++; }
   }
+  const duplicates = remaining.filter(f => test.expected.some(expected => supports(expected, f))).length;
   return { name: test.name, expected: test.expected.length, matched, missed: test.expected.length - matched,
-    falsePositives: remaining.length, correctSeverity: severity, completeCoverage: result?.coverage.complete ?? false };
+    falsePositives: remaining.length, duplicates, unsupported: remaining.length - duplicates,
+    correctSeverity: severity, completeCoverage: result?.coverage.complete ?? false };
 }
 export async function evaluationSource(test: Case) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'tofarev-eval-'));
@@ -75,5 +91,5 @@ export async function evaluate(selected?: string) {
     try { const out = await review(dir, config(), { key }); scores.push({ ...score(test, out.result), executionFailed: out.failed, notes: out.notes }); }
     finally { await rm(dir, { recursive: true, force: true }); }
   }
-  return { model: MODEL, scores };
+  return { model: MODEL, policyHash: await policyHash(), scores };
 }

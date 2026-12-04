@@ -42,7 +42,11 @@ test('pinned Pi delivers system policy, exposes only read tools, and ignores hos
     const result = await review(dir, config({ limits: { durationMs: 45_000 } }), { key: 'fake-token', catalog, transport });
     assert.equal(result.failed, false, JSON.stringify({ result, calls: calls.length }));
     assert.ok(calls.length >= 2);
-    assert.ok(calls[0].messages.some((m: any) => m.role === 'system' && String(m.content).includes('You are ToFaRev')));
+    const system = calls[0].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content)).join('\n');
+    assert.match(system, /You are ToFaRev/);
+    assert.match(system, /persisted state, ownership, or cleanup[\s\S]*`deploy`, `apply`, and `destroy`[\s\S]*Check upgrades/);
+    assert.match(system, /Return one JSON object matching this schema for the supplied range/);
+    assert.doesNotMatch(system, /provide a complete, readable Markdown review/);
     assert.ok(calls[1].messages.some((m: any) => m.role === 'tool' && JSON.stringify(m.content).includes('source-evidence')), JSON.stringify(calls[1].messages.filter((m: any) => m.role === 'tool')));
     const tools = calls[0].tools.map((t: any) => t.function.name);
     assert.ok(tools.includes('read')); assert.ok(tools.includes('grep')); assert.ok(tools.includes('glob'));

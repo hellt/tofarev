@@ -1,11 +1,13 @@
 # Configuration
 
-The CLI reads `TOFAREV_CONFIG` only when explicitly set to a trusted JSON file. Production defaults are `srl-labs/containerlab` (repository ID `290960521`), commenters `hellt`, `flosch62`, `kaelemc`, and App slug `tofarev`. Never load this file from a PR. A sandbox installation must supply its own repository name and numeric ID; keep the same three-user allowlist unless deliberately testing another trusted configuration.
+The CLI reads `TOFAREV_CONFIG` only when it points to a trusted JSON file. Default repository settings use `srl-labs/containerlab` (ID `290960521`) and the `hellt`, `flosch62`, and `kaelemc` allowlist. For a sandbox, use the test repository name, numeric ID, and allowlist.
 
 All settings are validated; unknown keys are errors. The endpoint is fixed to `https://api.tokenfactory.nebius.com/v1`. The `model` setting selects the default model; see [model selection](models.md).
 
 | Setting | Default / maximum |
 | --- | --- |
+| `botUserId` | Numeric ID of `tofarev-bot`. Required for GitHub publication. |
+| `appSlug` | `tofarev`. Used to identify legacy App status comments during migration. |
 | `model` | `zai-org/GLM-5.3-Flash`; an exact ID, or a Kimi, GLM or DeepSeek selector such as `glm 5.3` |
 | `limits.durationMs` | Digest only. 1800000 (30 minutes). |
 | `shareSessions` | false in the CLI; true in the generated public-repository caller |
@@ -23,7 +25,7 @@ PR review uses the selected model's native context window and continues across c
 
 `TOFAREV_API_KEY` is the existing Containerlab Actions secret for Token Factory. Forward it explicitly to the reusable workflow. The reviewer is the only job receiving it. Local live probes read the same environment variable. Never put credentials in JSON settings, prompts, source artifacts, or CLI arguments.
 
-The publisher receives a short-lived `TOFAREV_GITHUB_TOKEN` created from the separately configured GitHub App credentials. `TOFAREV_APP_CLIENT_ID` is a repository variable and `TOFAREV_APP_PRIVATE_KEY` is a repository secret. The inference container receives neither. GitHub event and run metadata come from the standard `GITHUB_EVENT_PATH`, `GITHUB_EVENT_NAME`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, and `GITHUB_RUN_ATTEMPT` variables.
+The Bot workflow reads `TOFAREV_BOT_TOKEN` from the Caller workflow and supplies it to GitHub write steps as `TOFAREV_GITHUB_TOKEN`. The Review job keeps that credential outside the review container. GitHub supplies the event and run metadata through its standard `GITHUB_*` variables.
 
 `shareSessions: true` publishes Pi session exports to GitHub Pages. Configure `TOFAREV_PAGES_DEPLOY_KEY` as an Actions secret in the caller repository, and forward it explicitly. The SSH deploy key needs write access to the Pages repository. The runner host holds the key. Use the custom Pages workflow on `gh-pages`. [Pages workflow](../.github/workflows/pages.yml)
 

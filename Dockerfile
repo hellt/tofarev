@@ -6,6 +6,7 @@ RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY src ./src
 COPY prompts ./prompts
+COPY models.yaml ./
 RUN npm run build
 USER node
 ENTRYPOINT ["node", "dist/src/cli.js"]

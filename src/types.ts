@@ -12,6 +12,8 @@ export const RequestSchema = z.strictObject({
   head: Sha.nullable(), base: Sha.nullable(), mergeBase: Sha.nullable(),
   policy: z.string().regex(/^[a-f0-9]{64}$/),
   model: Selector.optional(),
+  modelId: ModelId.optional(),
+  inlineAttempted: z.boolean().optional(),
   runUrl: z.string().max(512).regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/),
   state: z.enum(['running', 'completed', 'partial', 'failed']),
 });

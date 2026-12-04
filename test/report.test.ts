@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderReport, renderSessionReview, formatInlineCode, prose, diagram, sourceLink } from '../src/report.js';
+import { renderInlineFinding, renderReport, renderSessionReview, formatInlineCode, prose, diagram, sourceLink } from '../src/report.js';
+import { diffAnchor } from '../src/inline-review.js';
 import { ResultSchema, validateLocations, type Finding, type Manifest } from '../src/types.js';
 import { FOOTER } from '../src/requests.js';
 
@@ -10,6 +11,31 @@ export const finding: Finding = { priority: 'P2', title: 'Repeated runtime query
   problem: 'The loop repeats the same runtime query.', trigger: 'Deploy a topology with many nodes.', impact: 'Startup incurs an extra runtime round trip per node.', suggestion: 'Fetch once before iterating.' };
 export const manifest: Manifest = { version: 1, head: r.head, base: r.base, mergeBase: r.mergeBase, changed: [], incomplete: false, notes: [],
   files: [{ revision: 'head', path: finding.location.path, lines: 5, bytes: 100 }, { revision: 'base', path: 'removed.go', lines: 3, bytes: 30 }] };
+
+test('only changed lines in complete patches can anchor inline review comments', () => {
+  const files = [
+    { filename: 'é new.go', previous_filename: 'old.go', status: 'renamed', patch: '@@ -1,3 +1,3 @@\n same\n-old\n+new\n end' },
+    { filename: 'removed.go', status: 'removed', patch: '@@ -1 +0,0 @@\n-gone' },
+    { filename: 'added.go', status: 'added', patch: '@@ -0,0 +1 @@\n+new\n\\ No newline at end of file' },
+    { filename: 'truncated.go', status: 'added', patch: '@@ -0,0 +1,2 @@\n+incomplete' },
+    { filename: 'missing.go', status: 'modified' },
+  ];
+  assert.deepEqual(diffAnchor({ revision: 'head', path: 'é new.go', start: 1, end: 3 }, files), { path: 'é new.go', side: 'RIGHT', line: 2 });
+  assert.deepEqual(diffAnchor({ revision: 'base', path: 'old.go', start: 2, end: 2 }, files), { path: 'é new.go', side: 'LEFT', line: 2 });
+  assert.deepEqual(diffAnchor({ revision: 'base', path: 'removed.go', start: 1, end: 1 }, files), { path: 'removed.go', side: 'LEFT', line: 1 });
+  assert.deepEqual(diffAnchor({ revision: 'head', path: 'added.go', start: 1, end: 1 }, files), { path: 'added.go', side: 'RIGHT', line: 1 });
+  for (const name of ['é new.go', 'old.go', 'missing.go', 'truncated.go', 'removed.go']) {
+    assert.equal(diffAnchor({ revision: 'head', path: name, start: 1, end: 1 }, files), undefined, name);
+  }
+});
+
+test('inline formatting preserves severity and evidence while escaping model text', () => {
+  const inline = renderInlineFinding(r, { ...finding, problem: '@hellt <script> [link](https://evil.example)' });
+  assert.match(inline, /\*\*P2 - Repeated runtime query per node\*\*/);
+  for (const label of ['Problem', 'Trigger', 'Impact', 'Suggested correction']) assert.ok(inline.includes(`**${label}:**`));
+  assert.ok(inline.includes('&#64;hellt') && !inline.includes('<script>') && !inline.includes('](https://evil'));
+  assert.match(inline, /\/blob\/a{40}\/nodes\/%C3%A9%20space.go#L2-L3/);
+});
 test('review conditions preserve failure reasons ahead of a large snapshot warning list', () => {
   const warnings = Array.from({ length: 100 }, (_, i) => `Skipped unrelated image ${i}`);
   const { body, request } = renderReport(r, null, { ...manifest, notes: warnings }, { notes: ['Inference request byte limit exceeded.'] });

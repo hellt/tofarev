@@ -30,6 +30,7 @@ async function main() {
       const p = await prepare(await event(), process.env.GITHUB_EVENT_NAME ?? '', c, api(), arg,
         `https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`);
       await output('ready', String(!!p?.ready)); await output('model', p?.request.model ?? '');
+      await output('model_id', p?.request.modelId ?? '');
       console.log(JSON.stringify({ ready: !!p?.ready, model: p?.request.model ?? null }));
       if (p && !p.ready) process.exitCode = 1;
       break;
@@ -43,8 +44,8 @@ async function main() {
       process.once('SIGTERM', stop);
       const stopAt = Number(process.env.TOFAREV_STOP_AT);
       const timer = Number.isFinite(stopAt) && stopAt > 0 ? setTimeout(stop, Math.max(0, stopAt - Date.now())) : undefined;
-      // TOFAREV_MODEL carries the selector from the PR comment (validated again by the resolver).
-      try { result = await review(arg, c, { model: process.env.TOFAREV_MODEL || undefined, signal: controller.signal }); }
+      try { result = await review(arg, c, { model: process.env.TOFAREV_MODEL || undefined,
+        modelId: process.env.TOFAREV_MODEL_ID || undefined, signal: controller.signal }); }
       catch { result = { result: null, failed: true, notes: ['Reviewer initialization failed; check model access and TOFAREV_API_KEY.'] }; }
       finally {
         clearTimeout(timer);

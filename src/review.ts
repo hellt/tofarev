@@ -3,27 +3,33 @@ import os from 'node:os';
 import path from 'node:path';
 import { apiKey, MODEL, type Config } from './config.js';
 import { inferenceProxy } from './inference.js';
-import { fetchCatalog, selectModel, type CatalogModel } from './models.js';
+import { fetchCatalog, ModelId, type CatalogModel } from './models.js';
 import { startPi } from './pi.js';
 import { formatInlineCode, renderSessionReview } from './report.js';
 import { contract, parseReviewResult, policyText } from './review-policy.js';
+import { selectReviewModel } from './review-models.js';
 import { sessionCapture, writeAtomic } from './session-capture.js';
 import { diffPages } from './snapshot-tools.js';
 import { ManifestSchema, validateLocations, type Finding, type ReviewOutput } from './types.js';
 
-type ReviewOptions = { transport?: typeof fetch; catalog?: CatalogModel[]; key?: string; model?: string;
+type ReviewOptions = { transport?: typeof fetch; catalog?: CatalogModel[]; key?: string; model?: string; modelId?: string;
   sessionDirectory?: string; progressDirectory?: string; signal?: AbortSignal; onToolResult?: () => void };
 
 export async function review(source: string, c: Config, options: ReviewOptions = {}): Promise<ReviewOutput> {
   source = await realpath(source);
   const key = options.key ?? apiKey();
-  let catalog: CatalogModel[] | undefined = options.catalog;
-  const loadCatalog = async () => catalog ??= await fetchCatalog(key, fetch, c.model);
-  const selected = await selectModel(c.model, options.model, key, loadCatalog);
+  const selected = options.modelId ? { id: ModelId.parse(options.modelId) } : await selectReviewModel(c.model, options.model);
   if ('error' in selected) return { result: null, notes: [], failed: true, modelError: selected.error };
   const model = selected.id;
-  const metadata = (await loadCatalog().catch(() => [])).find(entry => entry.id === model);
-  const contextWindow = metadata?.context_length ?? (model === MODEL ? 1_048_576 : undefined);
+  const override = Boolean(options.model?.trim());
+  const catalog = options.catalog ?? await fetchCatalog(key, fetch, model).catch(() => undefined);
+  const metadata = catalog?.find(entry => entry.id === model && entry.supported_features?.includes('tools') !== false);
+  if (override && !metadata) {
+    const modelError = catalog ? `Model \`${model}\` is unavailable with tool calling on Token Factory.`
+      : `The Token Factory catalog could not be read for \`${model}\`.`;
+    return { result: null, notes: [], failed: true, model, modelError };
+  }
+  const contextWindow = metadata?.context_length ?? (!override && model === MODEL ? 1_048_576 : undefined);
   if (!contextWindow) return { result: null, notes: [], failed: true, model, modelError: 'The selected model context window is unavailable.' };
   const providerOutput = metadata?.max_output_tokens;
   const diff = path.join(source, 'diff.txt');
@@ -62,7 +68,6 @@ export async function review(source: string, c: Config, options: ReviewOptions =
     } });
     const intro = `Review the read-only PR snapshot. Use read to inspect standards.json and its rule files and grep or glob for context.
 Head: ${manifest.head}. Comparison base: ${manifest.mergeBase}. Target base: ${manifest.base}.
-GitHub permalink roots: head=https://github.com/${c.repository}/blob/${manifest.head}/; base=https://github.com/${c.repository}/blob/${manifest.mergeBase}/.
 The source snapshot records ${manifest.changed.length} changed paths. Use the original revision, path, and line numbers. Source-only review can be complete without executing tests.`;
     let first = true;
     const journal = path.join(work, 'ranges.jsonl');

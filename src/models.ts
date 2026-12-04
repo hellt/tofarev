@@ -1,11 +1,7 @@
 import { z } from 'zod';
 import { ENDPOINT } from './config.js';
 
-// Model selection. A trusted default comes from configuration; an allowed
-// commenter may override it per request: `/tofarev review model=glm 5.3`.
-// Selectors are free text ("glm5.3", "z.ai/glm 5.3", "kimi k3", "deepseek v4.1
-// flash", an exact id) resolved against Token Factory's live catalog, limited
-// to the Kimi, GLM and DeepSeek families with tool calling.
+// Legacy matching for PR review and catalog-based matching for digests.
 
 // Printable, single line, no shell or Markdown metacharacters.
 export const Selector = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9 ._/:-]*$/, 'unsupported model selector');
@@ -57,13 +53,21 @@ const compareVersions = (a: string, b: string) => {
   return 0;
 };
 
-export function resolveModel(selector: string, catalog: CatalogModel[]): Resolution {
+export function resolveModel(selector: string, catalog: CatalogModel[], requireUnique = false): Resolution {
   const wanted = Selector.safeParse(selector);
   if (!wanted.success) return { error: `Model selector \`${selector.slice(0, 64)}\` is not valid.` };
-  const models = catalog.filter(m => vendorOf(m.id) in FAMILIES);
-  const exact = models.find(m => m.id.toLowerCase() === wanted.data.toLowerCase())
-    ?? models.filter(m => m.id.split('/')[1]!.toLowerCase() === wanted.data.toLowerCase()).at(0);
+  const models = catalog.filter(m => Object.hasOwn(FAMILIES, vendorOf(m.id)));
+  const key = wanted.data.toLowerCase();
+  const exact = models.find(m => m.id.toLowerCase() === key);
   if (exact) return { id: exact.id };
+  const names = models.filter(m => m.id.split('/')[1]!.toLowerCase() === key);
+  const ambiguous = { error: `Model selector \`${wanted.data}\` is ambiguous. Use a family, versioned alias or exact ID.` };
+  if (requireUnique && names.length > 1) return ambiguous;
+  if (names[0]) return { id: names[0].id };
+  const slash = key.lastIndexOf('/');
+  if (requireUnique && slash >= 0 && !ALIAS.has(key.slice(0, slash).replace(/\s+/g, ''))) {
+    return { error: `Model selector \`${wanted.data}\` names an unknown vendor.` };
+  }
   const q = parse(wanted.data);
   if (!q.vendor && !q.versions.length && !q.words.length && !q.revisions.length) return { error: `Model selector \`${wanted.data}\` names no model.` };
   const scored = models.flatMap(m => {
@@ -89,8 +93,10 @@ export function resolveModel(selector: string, catalog: CatalogModel[]): Resolut
   if (!q.vendor && vendors.size > 1) {
     return { error: `Model \`${wanted.data}\` is ambiguous across vendors; add kimi, glm or deepseek. Candidates: ${scored.map(s => `\`${s.m.id}\``).sort().join(', ')}.` };
   }
-  scored.sort((a, b) => a.prefix - b.prefix || a.extra - b.extra
-    || compareVersions(b.c.versions[0] ?? '0', a.c.versions[0] ?? '0') || b.m.created - a.m.created || a.m.id.localeCompare(b.m.id));
+  const rank = (a: typeof scored[number], b: typeof scored[number]) => a.prefix - b.prefix || a.extra - b.extra
+    || compareVersions(b.c.versions[0] ?? '0', a.c.versions[0] ?? '0') || b.m.created - a.m.created;
+  scored.sort((a, b) => rank(a, b) || a.m.id.localeCompare(b.m.id));
+  if (requireUnique && scored[1] && rank(scored[0]!, scored[1]) === 0) return ambiguous;
   return { id: scored[0]!.m.id };
 }
 

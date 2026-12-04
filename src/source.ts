@@ -93,7 +93,7 @@ export function changedFiles(raw: Buffer): Changed[] {
   }
   return changed;
 }
-export async function snapshot(dir: string, dest: string, r: Request, _config: Config): Promise<Manifest> {
+export async function snapshot(dir: string, dest: string, r: Request, _config: Config, scope?: ReadonlySet<string>): Promise<Manifest> {
   const head = Sha.parse(r.head), base = Sha.parse(r.base);
   const mergeBase = Sha.parse(git(dir, ['merge-base', base, head]).toString().trim());
   if (r.mergeBase && r.mergeBase !== mergeBase) throw new Error('Recorded comparison base changed');
@@ -101,9 +101,10 @@ export async function snapshot(dir: string, dest: string, r: Request, _config: C
   const records = gitRecords(dir, ['diff', '--name-status', '-z', '--find-renames', mergeBase, head]);
   for await (const status of records) {
     const first = RelativePath.parse((await records.next()).value);
-    changed.push(/^[RC]/.test(status)
+    const file: Changed = /^[RC]/.test(status)
       ? { status, oldPath: first, path: RelativePath.parse((await records.next()).value) }
-      : { status, path: first });
+      : { status, path: first };
+    if (!scope || scope.has(file.path) || (file.oldPath && scope.has(file.oldPath))) changed.push(file);
   }
   const manifest: Manifest = { version: 1, head, base, mergeBase, changed, files: [], notes: [], incomplete: false };
   const unsupported = new Set<string>();

@@ -1,13 +1,17 @@
 # Requests and recovery
 
-Post `/tofarev review` in an open PR's conversation. To request a model, add `model=<selector>` on the same line, for example `/tofarev review model=glm 5.3`. See [model selection](models.md). Surrounding whitespace is accepted. Only new comments from `hellt`, `flosch62`, and `kaelemc` in the configured repository are admitted; letter case in the login is ignored. The comment author is checked, not the PR author or workflow rerun actor. Quoted commands, extra prompt text, edits, issue comments, and inline diff comments are ignored.
+Post `@tofarev-bot review` in a new conversation comment on an open PR. Add `model=glm` on the same line to select the configured latest GLM release. Use `@tofarev-bot help` to list the supported commands and model aliases. The review command also accepts `@tofarev` and `/tofarev`. [Model selection](models.md)
 
-An accepted request creates one ToFaRev status comment. Its hidden versioned marker records the repository/comment identity, head, target base, comparison base, prompt hash, state, and workflow run. Only markers posted by the configured App bot are trusted. The status moves from `running` to `completed`, `partial`, or `failed`.
+The Caller workflow listens for `issue_comment` events with the `created` action. It checks the PR, author, and command prefix. The Prepare job verifies the exact command and fetches the comment again. It accepts allowlisted human authors in the configured repository. Edited comments, quotes, issue comments, and diff-line comments do not start a review.
 
-Duplicate deliveries and reruns serialize by request ID. Completed and partial reports are retained without another inference call. A failed/interrupted request reuses its comment and fixed source revision. A newly posted command always requests a new review. A changed PR head at publication is labeled as newer than the reviewed revision.
+An accepted review has one status comment from `tofarev-bot`. The hidden request marker records the repository, trigger comment, reviewed commits, selected model ID, policy hash, state, and workflow run. The report transitions from `running` to `completed`, `partial`, or `failed`. If GitHub accepts inline findings, the status comment links to the advisory review.
 
-The bot paginates its comment lookup. If creating a comment receives an ambiguous network/server error, it searches for the marker before retrying. GitHub GET/PATCH and transient failures have bounded retries; authentication failures fail immediately. If GitHub is unavailable, the workflow fails with a sanitized diagnostic.
+Reruns serialize by repository ID and trigger comment ID. Completed and partial requests retain their report and skip inference. An interrupted or failed request keeps its recorded source and model when available. A new command comment starts a new review. When the PR moves, the status comment labels the older comparison and preserves the original links.
 
-Deleting a bot status comment removes the durable request record. There is no separate database. A canceled runner can leave a `running` comment; rerun the workflow to recover it. Closed or inaccessible PRs receive a failure status without paid inference.
+The bot checks the numeric account ID before writing. It recognizes legacy markers from the configured App to avoid duplicating a report. Recover an incomplete App-owned request from its original workflow run. Keep its publishing credentials available while that workflow is in use.
 
-GitHub creates an Actions history entry for every new issue comment. The caller skips unrelated comments before starting jobs. Comment-text conditions cannot suppress these history entries. Changing the command to an App mention has the same limit. A separate webhook service must filter commands before dispatching a workflow to avoid unrelated entries.
+If a comment or review write may have succeeded, ToFaRev looks up its marker. It retains findings in the status comment if inline publication fails. When GitHub rejects the status update, the workflow reports the failure without revealing credentials.
+
+Deleting the status comment removes the stored request state. A canceled runner can leave a running comment. Use the original workflow run to recover it.
+
+New issue comments can leave skipped entries in Actions. The Caller workflow filters unrelated comments before starting jobs.
