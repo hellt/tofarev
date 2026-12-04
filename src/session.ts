@@ -43,6 +43,6 @@ export function renderSession(input: unknown): string {
     if (m.info.error) body += `<pre class="error">${pretty(m.info.error)}</pre>`;
     body += `<details><summary>Message metadata</summary><pre>${pretty(m.info)}</pre></details></article>`;
   }
-  body += '</section><footer class="muted">Captured by ToFaRev from the local OpenCode session API.</footer>';
+  body += '</section><footer class="muted">Captured by ToFaRev from the local review session.</footer>';
   return document(`ToFaRev · ${s.repository}`, body, s.state === 'running', true);
 }

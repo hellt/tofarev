@@ -21,7 +21,7 @@ Use these component names consistently:
 - Review job: the job that runs the review container.
 - Publish job: the job that updates the bot comment.
 - Review container: the Docker container that runs the review process.
-- OpenCode: the agent runtime inside the review container.
+- Pi: the agent runtime inside the review container.
 - Token Factory: the Nebius service that runs the model.
 - Source snapshot: the selected source files prepared from recorded Git revisions.
 - Digest workflow: the reusable workflow that writes a conference digest.

@@ -112,7 +112,7 @@ export function renderReport(request: Request, result: Result | null, manifest: 
         body += '</details>\n\n';
       }
     } else if (checked && !omitted) body += r.state === 'completed' ? 'No actionable findings were found within the reviewed scope.\n\n' : 'No validated findings are available within the incomplete reviewed scope.\n\n';
-    if (!options.sessionUrl && options.sharingEnabled) body += 'OpenCode session link unavailable; finding details are included above when available.\n\n';
+    if (!options.sessionUrl && options.sharingEnabled) body += 'Review session link unavailable. Finding details are included above when available.\n\n';
     body += '<details>\n<summary>review conditions</summary>\n\nSource inspection only; PR code, tests, and benchmarks were not executed.\n\n';
     if (notes.length) {
       body += notes.slice(0, shownNotes).map(n => `- ${prose(n)}`).join('\n') + '\n';

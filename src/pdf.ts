@@ -1,12 +1,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// Source text for digests. OpenCode's webfetch cannot read PDFs (1.19 decodes
-// the bytes as text; 2.x rejects them, and its read tool hands raw PDFs to the
-// model, which OpenAI-compatible models cannot use). ToFaRev therefore fetches
-// each pick's pdf: link itself and extracts the text with pdf.js. Parsing runs
-// in a child process whose environment holds no credentials, because PDFs are
-// untrusted input. Links that cannot be read locally can go to Tavily Extract.
+// Parse third-party PDFs in a child with a credential-free environment.
 export type SourceRequest = { url: string; maxChars: number };
 export type SourceResult = { url: string; text?: string; error?: string; via?: 'pdf' | 'tavily' };
 export const SourceLimits = {

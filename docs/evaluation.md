@@ -10,7 +10,7 @@ TOFAREV_LIVE=1 npm run evaluate
 TOFAREV_LIVE=1 npm run evaluate -- topology-schema
 ```
 
-The probe checks the exact model in `/models`, then runs the pinned OpenCode agent and requires a tool result plus valid structured output. Expected output names `zai-org/GLM-5.3-Flash` with modelAccess/toolCalling/structuredResult all true. Missing opt-in, key, model access, tool support or structured output causes a nonzero exit. The CLI prints a safe diagnostic without provider bodies or credentials.
+The probe checks model access in `/models` and runs the same Pi review path as the workflow. It requires a completed source tool call and a validated review. Expected output names `zai-org/GLM-5.3-Flash` with `modelAccess`, `toolCalling`, and `structuredResult` set to `true`. A missing opt-in or failed check produces a nonzero exit and a diagnostic that excludes credentials.
 
 The evaluation set in `src/evaluation.ts` includes missing/stale docs after changed or removed behavior, topology schema drift, an internal API change that needs no schema edit, compatible helper reuse, unnecessary abstraction, repeated expensive work, a justified Ponytail tradeoff, duplicate root causes and clean changes. Synthetic base/head snapshots include simplified standards explicitly labeled as evaluation-only. Production reviews always use the repository's recorded base rules.
 

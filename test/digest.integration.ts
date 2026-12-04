@@ -6,9 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../src/config.js';
 import { Limits, WRITTEN_BY, digest } from '../src/digest.js';
+import { programPages } from '../src/program-pages.js';
 import { item, promptText } from './digest.test.js';
 
-// Same stream shape as opencode.integration.ts; importing it would rerun that suite.
+// Fake streaming provider.
 const sse = (delta: unknown, finish = 'stop') => {
   const chunk = (d: unknown, f: string | null) => `data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1,
     model: 'zai-org/GLM-5.3-Flash', choices: [{ index: 0, delta: d, finish_reason: f }] })}\n\n`;
@@ -19,16 +20,29 @@ const json = (content: string) => new Response(JSON.stringify({ id: 'test', obje
   choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } });
 const digestText = (url: string) => `# Netdev 0x1A — Digest\n\n## Core\n\n### Talk number 1: lossless fabric study\n\n*Speaker 1*\n\n- **Links**: [page](${url}), [made up](https://invented.example/paper.pdf)\n- **What**: ENRICHED from the fetched page.\n\n## Themes\n\n- Fabrics.\n`;
 
+test('program fetch rejects links outside the selection and private redirects', async () => {
+  const start = 'https://program.example/start';
+  const visited: string[] = [];
+  const fetchPage = programPages([start], async url => {
+    visited.push(url.href);
+    return Response.redirect('http://127.0.0.1/');
+  });
+  await assert.rejects(() => fetchPage('https://program.example/unselected'), /allowed scope/);
+  await assert.rejects(() => fetchPage(start), /Public program page required/);
+  assert.deepEqual(visited, [start]);
+});
+
 test('the writer agent exposes only webfetch, enriches from a program link and returns a checked digest', { timeout: 90_000 }, async () => {
-  const page = createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html><body><h1>Talk</h1><p>ENRICHMENT-EVIDENCE: 75K GPUs.</p></body></html>'); });
-  await new Promise<void>(r => page.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/talk/1.html`;
+  const url = 'https://program.example/talk/1.html';
   const dir = await mkdtemp(path.join(os.tmpdir(), 'tofarev-digest-it-'));
   try {
     const file = path.join(dir, 'prompt.md');
     await writeFile(file, promptText(`## Session type: talk\n\n${item(1).replace(/page: \S+/, `page: ${url}`)}\n\n${item(2)}\n\n${item(3)}`));
     const calls: any[] = [];
-    const out = await digest(file, config({ limits: { durationMs: 60_000 } }), { key: 'fake-digest-token', today: '2026-10-31', transport: (async (_u: string, init: RequestInit) => {
+    const out = await digest(file, config({ limits: { durationMs: 60_000 } }), { key: 'fake-digest-token', fetchPage: async fetched => {
+      assert.equal(fetched.href, url);
+      return new Response('<html><body><h1>Talk</h1><p>ENRICHMENT-EVIDENCE: 75K GPUs.</p></body></html>', { headers: { 'content-type': 'text/html' } });
+    }, today: '2026-10-31', transport: (async (_u: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body)); calls.push(body);
       if (calls.length === 1) {
         assert.equal(body.stream, true);
@@ -38,7 +52,7 @@ test('the writer agent exposes only webfetch, enriches from a program link and r
         assert.ok(tools.includes('webfetch'), JSON.stringify(tools));
         assert.ok(tools.every((n: string) => ['webfetch', 'invalid'].includes(n)), JSON.stringify(tools));
         assert.ok(JSON.stringify(body.messages).includes('The full program follows.'));
-        return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'fetch_1', type: 'function', function: { name: 'webfetch', arguments: JSON.stringify({ url, format: 'markdown' }) } }] }, 'tool_calls');
+        return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'fetch_1', type: 'function', function: { name: 'webfetch', arguments: JSON.stringify({ url }) } }] }, 'tool_calls');
       }
       assert.ok(JSON.stringify(body.messages.filter((m: any) => m.role === 'tool')).includes('ENRICHMENT-EVIDENCE'));
       return sse({ role: 'assistant', content: digestText(url) });
@@ -49,12 +63,28 @@ test('the writer agent exposes only webfetch, enriches from a program link and r
     assert.equal(out.stats.calls, 2);
     assert.equal(out.stats.linksRemoved, 1);
     assert.ok(out.markdown!.includes(`written_by: ${WRITTEN_BY}`));
+    assert.ok(out.markdown!.includes(`written_by: ToFaRev (${calls[0].model})`));
     assert.ok(out.markdown!.includes(`[page](${url})`) && !out.markdown!.includes('invented.example'));
     assert.ok(!JSON.stringify(calls).includes('fake-digest-token'));
-  } finally { page.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('large programs are staged before OpenCode writes, and an empty writer gets one tool-free retry', { timeout: 90_000 }, async () => {
+test('a failed writer and failed tool-free retry return no publishable digest', { timeout: 60_000 }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tofarev-digest-failed-'));
+  try {
+    const file = path.join(dir, 'prompt.md');
+    await writeFile(file, promptText(`## Session type: talk\n\n${item(1)}`));
+    const out = await digest(file, config(), { key: 'fake', transport: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      return body.stream ? sse({ role: 'assistant', content: 'No digest.' }) : json('Still no digest.');
+    } });
+    assert.equal(out.failed, true);
+    assert.equal(out.markdown, null);
+    assert.equal(out.stats.calls, 2);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('large programs are staged before Pi writes, and an empty writer gets one tool-free retry', { timeout: 90_000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'tofarev-digest-staged-'));
   try {
     const count = Math.ceil(Limits.singlePassChars / 500) + 100;
@@ -72,7 +102,7 @@ test('large programs are staged before OpenCode writes, and an empty writer gets
       }
       if (system.includes('stage 2 (selection)')) { kinds.push('select'); return json(JSON.stringify({ selected: [{ id: 'P0001', tier: 'core' }, { id: 'P0002', tier: 'wildcard' }] })); }
       if (body.stream) {
-        kinds.push('opencode');
+        kinds.push('pi');
         assert.ok(JSON.stringify(body.messages).includes('pre-selected 2 of the'));
         return sse({ role: 'assistant', content: 'I am unable to write this.' });
       }
@@ -84,7 +114,7 @@ test('large programs are staged before OpenCode writes, and an empty writer gets
     assert.equal(out.stats.mode, 'staged');
     assert.equal(out.stats.selected, 2);
     assert.ok(kinds.filter(k => k === 'shortlist').length >= 2);
-    assert.deepEqual(kinds.slice(-3), ['select', 'opencode', 'retry']);
+    assert.deepEqual(kinds.slice(-3), ['select', 'pi', 'retry']);
     assert.ok(out.notes.some(n => n.includes('tool-free retry')));
     assert.ok(out.markdown!.includes('[page](https://netdevconf.info/0x1A/sessions/talk/1.html)'));
   } finally { await rm(dir, { recursive: true, force: true }); }

@@ -1,9 +1,9 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { type Config, MODEL, apiKey } from './config.js';
-import { agentConfig, inferenceProxy, root, runCli } from './opencode.js';
+import { inferenceProxy } from './inference.js';
+import { startPi } from './pi.js';
+import { programPages, type PageTransport } from './program-pages.js';
 import { readSources, type SourceRequest, type SourceResult } from './pdf.js';
 import { type CatalogModel, fetchCatalog, selectModel } from './models.js';
 
@@ -319,16 +319,12 @@ export function finalizeDigest(raw: string, prompt: Prompt, items: Item[], struc
   return { markdown: `${metadata ? `${metadata}\n\n` : ''}${text.trim()}\n`, notes, linksRemoved, unverified: unverified.length, picks: headings.length };
 }
 
-export function digestConfig(c: Config, system: string, endpoint: string, model: string = MODEL) {
-  return agentConfig(c, system, endpoint, { '*': 'deny', webfetch: 'allow' }, 'Conference digest writer', model);
-}
-
 export function failedDigest(note: string, key: string | null = null): DigestOutput {
   return { version: 1, key, markdown: null, failed: true, notes: [note], stats: { mode: 'single-pass', items: 0, batches: 0,
     shortlisted: 0, selected: 0, picks: 0, calls: 0, linksRemoved: 0, unverifiedHeadings: 0, seconds: 0, sources: 0, sourceFailures: 0 } };
 }
 
-export async function digest(file: string, c: Config, options: { transport?: typeof fetch; executable?: string; key?: string; today?: string;
+export async function digest(file: string, c: Config, options: { transport?: typeof fetch; fetchPage?: PageTransport; key?: string; today?: string;
   readSources?: (requests: SourceRequest[]) => Promise<SourceResult[]>; catalog?: CatalogModel[] } = {}): Promise<DigestOutput> {
   const prompt = parsePrompt(await readFile(file, 'utf8'));
   const key = options.key ?? apiKey();
@@ -339,7 +335,9 @@ export async function digest(file: string, c: Config, options: { transport?: typ
   const notes: string[] = [];
   const proxy = await inferenceProxy(c, key, options.transport, reason =>
     `The digest ${reason} is nearly exhausted. Stop calling tools and answer now in the format this step asks for, using only what you have already read.`, model);
-  const working = await mkdtemp(path.join(os.tmpdir(), 'tofarev-digest-'));
+  const cancellation = new AbortController();
+  const deadline = setTimeout(() => cancellation.abort(), c.limits.durationMs);
+  let pi: Awaited<ReturnType<typeof startPi>> | undefined;
   try {
     const chat = proxyChat(proxy.endpoint, Math.min(c.limits.outputTokens, 32_768), model);
     const staged = await stage(prompt, chat, notes);
@@ -347,18 +345,23 @@ export async function digest(file: string, c: Config, options: { transport?: typ
     const { sources, failures } = await gatherSources(staged, options.readSources ?? (r => readSources(r, { tavilyKey })), notes);
     const system = `${prompt.instructions}\n\n${WRITER}`;
     const user = writerInput(prompt, staged, sources);
-    const cfg = path.join(working, 'opencode.json');
-    await mkdir(path.join(working, 'config'), { recursive: true });
-    await writeFile(cfg, JSON.stringify(digestConfig(c, system, proxy.endpoint, model)));
-    const executable = options.executable ?? path.join(root, `node_modules/opencode-${process.platform}-${process.arch}/bin/opencode`);
-    const remaining = c.limits.durationMs - (Date.now() - started);
+    const metadata = options.catalog?.find(entry => entry.id === model) ?? { id: model, created: 0 };
+    const links = (staged.picks?.map(pick => pick.item) ?? staged.items).flatMap(item => {
+      const url = item.text.match(/(?:^|[|\s])page:\s*(https?:\/\/[^\s|]+)/m)?.[1];
+      return url && !sources.has(item.id) ? [url] : [];
+    });
     const today = options.today ?? new Date().toISOString().slice(0, 10);
-    let final = remaining > 0 && !proxy.failure
-      ? finalizeDigest((await runCli(executable, working, cfg, user, remaining, undefined, undefined, model)).text, prompt, staged.items, staged.structured, today, model)
-      : null;
+    let final = null;
+    if (!cancellation.signal.aborted && !proxy.failure) {
+      try {
+        pi = await startPi({ endpoint: proxy.endpoint, model: metadata, contextWindow: c.limits.contextTokens,
+          maxTokens: c.limits.outputTokens, system, pages: true },
+        { signal: cancellation.signal, webfetch: programPages(links, options.fetchPage) });
+        final = finalizeDigest((await pi.prompt(user)).text, prompt, staged.items, staged.structured, today, model);
+      } catch { /* The tool-free attempt can still use the remaining allowance. */ }
+    }
     if (!final?.markdown && !proxy.failure && Date.now() - started < c.limits.durationMs) {
-      // One tool-free attempt from the program text alone.
-      notes.push('The OpenCode writer returned no usable digest; a tool-free retry wrote it from the program text only.');
+      notes.push('Pi returned no usable digest. ToFaRev used a tool-free retry.');
       final = finalizeDigest(await chat(`${system}\n\nThis attempt has no tools. Write every item from its program text.`, user, c.limits.outputTokens),
         prompt, staged.items, staged.structured, today, model);
     }
@@ -374,6 +377,6 @@ export async function digest(file: string, c: Config, options: { transport?: typ
   } catch {
     return { ...failedDigest('The digest run failed before a digest was written.', prompt.key), notes: [...new Set([...notes, 'The digest run failed before a digest was written.'])] };
   } finally {
-    await proxy.close(); await rm(working, { recursive: true, force: true });
+    clearTimeout(deadline); await pi?.close(); await proxy.close();
   }
 }

@@ -1,11 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inferenceProxy, runCli, parseReviewResult } from '../src/opencode.js';
+import { inferenceProxy } from '../src/inference.js';
+import { parseReviewResult } from '../src/review-policy.js';
 import { config, MODEL, apiKey } from '../src/config.js';
 import { cases, score } from '../src/evaluation.js';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import path from 'node:path';
-import os from 'node:os';
 
 const input = { model: MODEL, messages: [{ role: 'user', content: 'review' }], max_tokens: 999999 };
 const send = (endpoint: string, body: unknown = input) => fetch(`${endpoint}/chat/completions`, { method: 'POST', body: JSON.stringify(body) });
@@ -64,16 +62,16 @@ test('provider DONE ends the response without waiting for an open HTTP stream', 
     assert.match(await response.text(), /\[DONE\]/); assert.equal(cancelled, true);
   } finally { await p.close(); }
 });
-test('default configuration has no proxy call cap or agent step cap', async () => {
-  const { reviewerConfig } = await import('../src/opencode.js');
-  assert.equal(reviewerConfig(config(), '/source', '', 'http://127.0.0.1/v1').agent.tofarev.steps, undefined);
-  const p = await inferenceProxy(config(), 'key', (async (_url, init) => {
-    assert.ok(JSON.parse(String(init!.body)).tools);
+test('PR review has no proxy call cap or application output cap', async () => {
+  const p = await inferenceProxy(config({ limits: { turns: 1, outputTokens: 512 } }), 'key', (async (_url, init) => {
+    const body = JSON.parse(String(init!.body));
+    assert.ok(body.tools);
+    assert.equal(body.max_tokens, 50_000);
     return new Response('ok');
-  }) as typeof fetch);
+  }) as typeof fetch, undefined, MODEL, { outputTokens: 50_000 });
   try {
-    for (let i = 0; i < 85; i++) assert.equal((await send(p.endpoint, { ...input, tools: [{ type: 'function' }] })).status, 200);
-    assert.equal(p.turns, 85); assert.equal(p.finalized, false); assert.equal(p.failure, null);
+    for (let i = 0; i < 5; i++) assert.equal((await send(p.endpoint, { ...input, tools: [{ type: 'function' }] })).status, 200);
+    assert.equal(p.turns, 5); assert.equal(p.finalized, false); assert.equal(p.failure, null);
   } finally { await p.close(); }
 });
 test('the final allowance requests JSON without tools instead of discarding investigated findings', async () => {
@@ -104,17 +102,12 @@ test('deadline reserve requests schema-valid findings before the hard timeout', 
     assert.equal(p.finalized, true);
   } finally { await p.close(); }
 });
-test('hanging provider obeys deadline and CLI process group is killed', async () => {
+test('hanging digest provider obeys its deadline', async () => {
   const p = await inferenceProxy(config({ limits: { durationMs: 1000 } }), 'key', ((_u, init) => new Promise((_resolve, reject) => {
     init!.signal!.addEventListener('abort', () => reject(new Error('secret abort')));
   })) as typeof fetch);
   try { assert.equal((await send(p.endpoint)).status, 400); assert.ok(p.failure); } finally { await p.close(); }
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tofarev-timeout-'));
-  try {
-    const executable = path.join(dir, 'hang'); await writeFile(executable, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
-    const start = Date.now(); const result = await runCli(executable, dir, '/unused', '', 100);
-    assert.equal(result.failed, true); assert.ok(Date.now() - start < 3000);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+
 });
 test('evaluation scoring counts duplicate findings as false positives and checks severity/coverage', () => {
   assert.equal(cases.length, 10);

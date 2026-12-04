@@ -9,7 +9,7 @@ interval=$(node -e 'const c=JSON.parse(require("fs").readFileSync(".work/config.
 next=$((SECONDS + interval))
 publish_snapshot() {
   if test -s .work/session/snapshot.json; then
-    if node dist/src/cli.js publish-session .work/session/snapshot.json > .work/session-link.tmp; then
+    if timeout --kill-after=5s 45s node dist/src/cli.js publish-session .work/session/snapshot.json > .work/session-link.tmp; then
       mv .work/session-link.tmp .work/session-link.json
     else
       echo 'Session Pages publication failed; review findings are preserved.' >&2
@@ -23,5 +23,4 @@ while test ! -f .work/reviewer.exit; do
   fi
   sleep 1
 done
-publish_snapshot
 exit "$(cat .work/reviewer.exit)"
