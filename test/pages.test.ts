@@ -45,7 +45,13 @@ test('concurrent Pages pushes preserve both sessions, update snapshots in place,
     await git('-C', seed, 'push', remote, 'HEAD:gh-pages');
     const c = config({ shareSessions: true });
     const options = { fetchUrl: remote, pushUrl: remote };
-    const values = await Promise.all([publishSession(snapshot, c, '123', '1', '', options), publishSession(snapshot, c, '456', '1', '', options)]);
+    const pushes = await Promise.allSettled([
+      publishSession(snapshot, c, '123', '1', '', options), publishSession(snapshot, c, '456', '1', '', options),
+    ]);
+    const values = pushes.map(push => {
+      if (push.status === 'rejected') throw push.reason;
+      return push.value;
+    });
     assert.match(values[0]!.url, /123-1\/$/);
     const catalog = JSON.parse((await git('--git-dir', remote, 'show', 'gh-pages:index.json')).stdout);
     assert.equal(catalog.length, 2);
@@ -58,5 +64,5 @@ test('concurrent Pages pushes preserve both sessions, update snapshots in place,
     await assert.rejects(writeSessionSite(seed, '../escape/', snapshot), /destination/);
     await writeSessionSite(seed, 'sessions/290960521/123-1/', snapshot);
     assert.ok((await readFile(path.join(seed, 'index.html'), 'utf8')).includes('123-1/'));
-  } finally { await rm(work, { recursive: true, force: true }); }
+  } finally { await rm(work, { recursive: true, force: true, maxRetries: 5 }); }
 });

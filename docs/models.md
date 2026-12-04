@@ -17,11 +17,17 @@ The status comment shows the requested selector. The final report names the mode
 
 ## Default model
 
-Set `model` in trusted configuration. The default is `zai-org/GLM-5.3-Flash`. An exact model ID is used without a catalog lookup. Any other value is resolved with the rules below. The digest workflow uses the same setting:
+Set `model` in trusted configuration. The default is `zai-org/GLM-5.3-Flash`. A trusted exact ID bypasses selector matching. The digest workflow uses the same setting.
 
 ```json
 { "model": "zai-org/GLM-5.3" }
 ```
+
+## Review capacity
+
+The reviewer reads the selected model's `context_length` from the verbose Token Factory catalog. Pi uses that window for automatic compaction. When the catalog omits the default model's window, ToFaRev uses its documented 1,048,576-token capacity. A custom model needs a verified context window before review can start.
+
+The proxy uses the selected model's advertised `max_output_tokens` or `max_completion_tokens` for each response. When neither field is present, the provider sets its response limit. PR review continues across calls and compactions for the full recorded diff. [Nebius model documentation](https://nebius.com/models/zai-org/GLM-5.3-Flash) · [Z.ai model configuration](https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/config.json)
 
 ## Mappings reference
 
@@ -45,7 +51,7 @@ Each rule below links to the code that defines it. [`test/docs.test.ts`](../test
 | --- | --- |
 | A selector is 1–64 characters. It starts with a letter or digit, then contains only letters, digits, spaces, and `.` `_` `/` `:` `-`. | [`Selector`](../src/models.ts#L11) |
 | An exact model ID is `vendor/name`, for example `zai-org/GLM-5.3`. | [`ModelId`](../src/models.ts#L12) |
-| The `model` setting uses the same characters, up to 100. | [`model:`](../src/config.ts#L15) |
+| The `model` setting uses the same characters, up to 100. | [`model:`](../src/config.ts#L14) |
 | The default model is `zai-org/GLM-5.3-Flash`. | [`MODEL`](../src/config.ts#L5) |
 
 ### Vendor aliases
@@ -64,22 +70,22 @@ Each rule below links to the code that defines it. [`test/docs.test.ts`](../test
 
 | Token | Rule | Examples | Definition |
 | --- | --- | --- | --- |
-| Split | A letter next to a digit starts a new token. Vendor words are kept whole. | `glm5.3` → `glm`, `5.3` | [`replace(/([a-z])(\d)/g`](../src/models.ts#L37) |
-| Version | 1–3 digits, with optional `.` parts | `5.3`, `4.1`, `3` | [`isVersion`](../src/models.ts#L27) |
-| Revision | 4 or more digits | `0813`, `1017` | [`isRevision`](../src/models.ts#L28) |
-| Version prefix | A `v` or `k` directly before a version is removed | `V4.1` → `4.1`, `K3` → `3` | [`(t === 'v' \|\| t === 'k')`](../src/models.ts#L43) |
-| Word | Any other token | `flash`, `pro`, `code` | [`out.words.push`](../src/models.ts#L46) |
+| Split | A letter next to a digit starts a new token. Vendor words are kept whole. | `glm5.3` → `glm`, `5.3` | [`replace(/([a-z])(\d)/g`](../src/models.ts#L39) |
+| Version | 1–3 digits, with optional `.` parts | `5.3`, `4.1`, `3` | [`isVersion`](../src/models.ts#L29) |
+| Revision | 4 or more digits | `0813`, `1017` | [`isRevision`](../src/models.ts#L30) |
+| Version prefix | A `v` or `k` directly before a version is removed | `V4.1` → `4.1`, `K3` → `3` | [`(t === 'v' \|\| t === 'k')`](../src/models.ts#L45) |
+| Word | Any other token | `flash`, `pro`, `code` | [`out.words.push`](../src/models.ts#L48) |
 
 ### Matching
 
 [`resolveModel`](../src/models.ts#L58-L93) applies these rules in order:
 
-1. An exact model ID matches first, with or without the vendor prefix. Letter case is ignored. See [`const exact`](../src/models.ts#L62-L63).
+1. An exact model ID matches first, with or without the vendor prefix. Letter case is ignored. See [`const exact`](../src/models.ts#L64).
 2. A candidate must have the selector's vendor, every word, and every revision. See [`c.vendor !== q.vendor`](../src/models.ts#L69-L71).
 3. Each selector version must equal a candidate version, or be its prefix: `5` matches `5.3`. See [`startsWith`](../src/models.ts#L72-L77).
-4. Candidate words that the selector does not name are extra words. See [`extra:`](../src/models.ts#L80).
-5. If the matches come from more than one vendor and the selector names no vendor, resolution fails. See [`vendors.size > 1`](../src/models.ts#L87).
-6. Otherwise the best match wins. See [`scored.sort`](../src/models.ts#L90-L91). The order is:
+4. Candidate words that the selector does not name are extra words. See [`extra:`](../src/models.ts#L82).
+5. If the matches come from more than one vendor and the selector names no vendor, resolution fails. See [`vendors.size > 1`](../src/models.ts#L89).
+6. Otherwise the best match wins. See [`scored.sort`](../src/models.ts#L92). The order is:
    1. Exact versions before prefix versions.
    2. Fewer extra words. Thus `glm 5.3` selects `GLM-5.3`, not `GLM-5.3-Flash`.
    3. The higher version. See [`compareVersions`](../src/models.ts#L52-L56).
@@ -88,19 +94,19 @@ Each rule below links to the code that defines it. [`test/docs.test.ts`](../test
 
 ### Candidates
 
-[`fetchCatalog`](../src/models.ts#L97-L105) reads `/v1/models?verbose=true` from Token Factory. It keeps the models of the three vendors that list [`includes('tools')`](../src/models.ts#L102) in their features. Models without tool calls cannot review or write digests. New releases become candidates without a ToFaRev change.
+[`fetchCatalog`](../src/models.ts#L99) reads `/v1/models?verbose=true` from Token Factory. It keeps models of the three vendors that list [`includes('tools')`](../src/models.ts#L104). It can also retrieve metadata for a trusted exact ID outside those vendors.
 
-[`selectModel`](../src/models.ts#L107-L115) uses a trusted exact ID without a catalog lookup ([`ModelId.safeParse(selector).success`](../src/models.ts#L110)). It resolves every requested selector against the catalog. If the catalog cannot be read, a requested selector fails.
+[`selectModel`](../src/models.ts#L117-L125) skips selector matching for a trusted exact ID ([`ModelId.safeParse(selector).success`](../src/models.ts#L120)). It resolves every requested selector against the catalog. If the catalog is unavailable, requested selectors fail.
 
 ### Transport and enforcement
 
 | Step | Definition |
 | --- | --- |
 | The prepare job writes the selector as the `model` job output. | [`output('model'`](../src/cli.ts#L32) |
-| The reviewer step receives it as an environment variable. | [`TOFAREV_MODEL:`](../.github/workflows/review.yml#L126) |
-| The container receives it with `--env`. | [`--env TOFAREV_MODEL`](../.github/workflows/review.yml#L140) |
-| The CLI gives it to the reviewer. | [`process.env.TOFAREV_MODEL`](../src/cli.ts#L41) |
-| The inference proxy rejects any other model. | [`body.model !== model`](../src/opencode.ts#L72) |
+| The reviewer step receives it as an environment variable. | [`TOFAREV_MODEL:`](../.github/workflows/review.yml#L130) |
+| The container receives it with `--env`. | [`--env TOFAREV_MODEL`](../.github/workflows/review.yml#L144) |
+| The CLI gives it to the reviewer. | [`process.env.TOFAREV_MODEL`](../src/cli.ts#L47) |
+| The inference proxy enforces the selected model. | [`body.model !== model`](../src/inference.ts#L31) |
 
 ## Examples
 

@@ -31,7 +31,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 360
     outputs:
       ready: ${{ steps.prepare.outputs.ready }}
       # Model selector from `/tofarev review model=...`, validated by the prepare step.
@@ -77,16 +77,18 @@ jobs:
         run: node dist/src/cli.js prepare .work
       - name: Preserve trusted preparation context
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tofarev-prepared-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .work/prepared.json
+          path: |
+            .work/prepared.json
+            .work/locations.jsonl
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
       - name: Preserve read-only source snapshot
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tofarev-source-${{ github.run_id }}-${{ github.run_attempt }}
           path: .work/source
@@ -97,12 +99,14 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 360
     env:
       TOFAREV_CONFIG: .work/config.json
     permissions:
       contents: read
     steps:
+      - name: Reserve time to upload review artifacts
+        run: printf 'TOFAREV_STOP_AT=%s\n' "$(( ($(date +%s) + 358 * 60) * 1000 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: ${{ inputs.bot_repository }}
@@ -136,7 +140,7 @@ jobs:
             --mount type=bind,src="$PWD/.work/source",dst=/source,readonly \
             --mount type=bind,src="$PWD/.work/config.json",dst=/config.json,readonly \
             --mount type=bind,src="$PWD/.work/session",dst=/session \
-            --env TOFAREV_SESSION_DIR=/session \
+              --env TOFAREV_SESSION_DIR=/session --env TOFAREV_PROGRESS_DIR=/session --env TOFAREV_STOP_AT \
             --env TOFAREV_API_KEY --env TOFAREV_MODEL --env TOFAREV_CONFIG=/config.json \
               tofarev-reviewer review /source > .work/result.json 2> .work/reviewer.log
             echo "$?" > .work/reviewer.exit
@@ -153,6 +157,7 @@ jobs:
         if: steps.start.outputs.session_ready == 'true'
         id: session
         continue-on-error: true
+        timeout-minutes: 1
         env:
           TOFAREV_PAGES_DEPLOY_KEY: ${{ secrets.TOFAREV_PAGES_DEPLOY_KEY }}
         run: node dist/src/cli.js publish-session .work/session/snapshot.json > .work/session-link.json
@@ -181,7 +186,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tofarev-result-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .work/result.json
+          path: |
+            .work/result.json
+            .work/session/progress.json
+            .work/session/findings.jsonl
           retention-days: 1
           if-no-files-found: warn
   progress:

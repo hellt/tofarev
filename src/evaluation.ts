@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { config, apiKey, MODEL, ENDPOINT } from './config.js';
-import { review } from './opencode.js';
+import { review } from './review.js';
 import type { Finding, Manifest, Result } from './types.js';
 
 export type Case = { name: string; before: Record<string, string>; after: Record<string, string>;
@@ -61,11 +61,7 @@ export async function probe() {
   if (!catalog.data?.some(m => m.id === MODEL)) throw new Error('Required model unavailable');
   const dir = await evaluationSource(cases[cases.length - 1]!); let toolEvidence = false;
   try {
-    const transport: typeof fetch = async (url, init) => {
-      const body = JSON.parse(String(init?.body)); toolEvidence ||= body.messages.some((m: { role: string }) => m.role === 'tool');
-      return fetch(url, init);
-    };
-    const out = await review(dir, config(), { key, transport });
+    const out = await review(dir, config(), { key, onToolResult: () => { toolEvidence = true; } });
     if (out.failed || !out.result || !toolEvidence) throw new Error('Live model/tool-calling compatibility probe failed');
     return { model: MODEL, modelAccess: true, toolCalling: true, structuredResult: true };
   } finally { await rm(dir, { recursive: true, force: true }); }

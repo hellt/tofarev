@@ -4,7 +4,6 @@ import { z } from 'zod';
 // commenter may request another (see models.ts).
 export const MODEL = 'zai-org/GLM-5.3-Flash';
 export const ENDPOINT = 'https://api.tokenfactory.nebius.com/v1';
-export const OPENCODE_VERSION = '1.19.3';
 export const Rules = ['.cursor/rules/karpathy-guidelines.mdc', '.cursor/rules/ponytail.mdc'] as const;
 export const ConfigSchema = z.strictObject({
   repository: z.string().max(201).regex(/^[a-zA-Z0-9][\w.-]*\/[a-zA-Z0-9][\w.-]*$/).default('srl-labs/containerlab'),

@@ -10,17 +10,17 @@ ToFaRev also writes conference digests for [hellt/conference-digest](https://git
 
 ## Stages
 
-A program can be 800 kB, which is larger than the 100,000-token context window. The digest writer therefore uses stages:
+Large conference programs use a shortlist and selection step before writing.
 
 1. **Parse.** The writer drops the run note and splits the prompt at the `PROGRAM TEXT` separator. Each `### ` heading starts one program item. A `## ` heading names the group of the items that follow. A pasted program without this structure is split into paragraph runs.
 2. **Shortlist.** Programs above 120,000 characters go into batches of about 80,000 characters. Three parallel calls each return a JSON shortlist of item IDs with provisional tiers. The writer ignores unknown IDs.
 3. **Select.** When more than 30 items are on the shortlist, one call selects at most 25 final picks.
-4. **Write.** OpenCode receives the caller instructions as the system prompt, followed by the selected items. Smaller programs go to this step whole.
+4. **Write.** Pi receives the caller instructions as the system prompt, followed by the selected items. Smaller programs go to this step whole.
 5. **Check.** Deterministic code produces the final Markdown. The model cannot change these checks.
 
 Before the write step, ToFaRev reads the PDFs that the program links. The targets are the `pdf:` links (or, for an item without one, its `slides:` link, which IETF meeting programs use) of every item in a single pass, or of the selected items in a staged run. The extracted text goes to the writer in a SOURCE TEXT section after the program. See [PDF sources](#pdf-sources).
 
-The write step uses one OpenCode agent. Its only tool is `webfetch`, for `page:` links of items without source text. The agent has no file, shell, or search tools. The writer instructions limit fetches to `page:` URLs from the selected items. These instructions are a model control, not a network control. If OpenCode returns no usable digest, one tool-free call writes from the program text.
+Pi's `webfetch` tool accepts selected `page:` URLs for items without extracted source text. The host checks each URL and redirect and connects only to public addresses. Each fetch allows up to 30 seconds, 512 KiB, and four redirects. Pi receives up to 20,000 characters of text. If writing fails with budget available, one tool-free call uses the program text.
 
 ## Checks
 
@@ -36,7 +36,7 @@ Notes, counts, and the stage statistics go into `result.json` next to `digest.md
 
 ## PDF sources
 
-OpenCode cannot give these models PDF text. In OpenCode 1.19, `webfetch` decodes PDF bytes as text. In OpenCode 2.2, `webfetch` rejects PDFs, and the `read` tool sends the raw PDF to the model. Models behind the OpenAI-compatible Token Factory API cannot use a raw PDF. ToFaRev therefore extracts the text itself:
+ToFaRev extracts text from linked PDFs before passing it to Pi.
 
 1. A child process fetches each PDF. The child environment holds only `PATH`, so it has no inference key or token. PDFs are untrusted input.
 2. The child accepts only `https` URLs with a DNS name. It rejects IP literals, `localhost`, and internal names. Each redirect is checked again.
@@ -48,9 +48,9 @@ A note in `result.json` gives the number of PDFs read and the reasons for failur
 
 ## Budgets
 
-The run shares one inference proxy and the [runtime limits](runtime.md). The default deadline is 30 minutes, and the job timeout is 45 minutes. Near the deadline, the proxy removes tools and requests an immediate answer. Each stage call has one repair attempt when its JSON is invalid. A failed shortlist batch adds a note and its items are not considered. A failed selection call gives the first 40 shortlisted items, ordered by tier, to the writer.
+The run uses one selected model and inference proxy for every stage. The default digest deadline is 30 minutes and the job timeout is 45 minutes. Near the deadline, the proxy removes tools and requests an immediate answer. Each stage call has one repair attempt for invalid JSON. A failed shortlist batch adds a note and drops its items. If selection fails, the writer receives the first 40 shortlisted items ordered by tier. [Runtime limits](configuration.md)
 
-The output limit includes reasoning tokens. With the review defaults (100,000 context, 16,384 output), a model that reasons at length can reach the output limit before it finishes the digest. OpenCode then compacts the session, and the digest is written from a summary. For digests, set larger limits in `trusted_config`, for example `{"limits":{"contextTokens":500000,"outputTokens":65536,"requestBytes":16777216}}`. Do not set limits above the context window of the model.
+Digest defaults are 100,000 context tokens and 16,384 output tokens per response, including reasoning. Pi can compact within the digest budget. For a model with sufficient capacity, set larger budgets in `trusted_config`, such as `{"limits":{"contextTokens":500000,"outputTokens":65536,"requestBytes":16777216}}`.
 
 ## Caller workflow
 
@@ -87,4 +87,4 @@ TOFAREV_API_KEY=... node dist/src/cli.js digest ../conference-digest/prompts/net
 node dist/src/cli.js digest-files /tmp/result.json /tmp/digest
 ```
 
-`npm test` covers parsing, staging, and the checks with a fake model. `npm run test:opencode` runs the pinned OpenCode CLI against a fake provider. That test confirms that `webfetch` is the only tool and that a fetch reaches its page. It also confirms that the key stays in the proxy and that the staged path and the tool-free retry work. These tests do not measure the quality of real digests.
+`npm test` covers parsing, staging, and output checks. `npm run test:pi` runs the pinned SDK against a fake provider. It verifies page fetches, PDF text, model metadata, credential isolation, and the tool-free retry.

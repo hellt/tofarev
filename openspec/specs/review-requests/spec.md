@@ -7,19 +7,27 @@ Allow designated Containerlab maintainers to request and track a review of a spe
 ## Requirements
 
 ### Requirement: Authorized command
-The system SHALL accept newly created PR conversation comments in `srl-labs/containerlab` whose trimmed body equals `/tofarev review` and whose human author is `hellt`, `flosch62`, or `kaelemc`, compared without letter-case sensitivity. Authorization SHALL use GitHub's comment author metadata and trusted configuration before paid inference or bot publication.
+ToFaRev SHALL accept newly created PR conversation comments in the configured repository from allowlisted human authors. The repository defaults to `srl-labs/containerlab`. The default allowlist is `hellt`, `flosch62`, and `kaelemc`, matched without letter-case sensitivity. The trimmed comment SHALL be `/tofarev review` with an optional same-line `model=` suffix containing a valid selector. GitHub comment metadata and trusted configuration SHALL determine authorization before publication or paid inference.
 
 #### Scenario: Allowed maintainer requests a review
-- **WHEN** any of the three allowed users posts the command on an open PR
-- **THEN** the system accepts a review request associated with that repository, PR, and comment ID
+- **WHEN** an allowed user posts `/tofarev review` on an open PR in the configured repository
+- **THEN** ToFaRev accepts a request associated with that repository, PR, and comment ID
+
+#### Scenario: Allowed maintainer requests a specific model
+- **WHEN** an allowed user posts `/tofarev review model=glm 5.3` on an open PR in the configured repository
+- **THEN** ToFaRev records the validated selector with the request and passes it to model selection
 
 #### Scenario: Unauthorized or unsupported input
-- **WHEN** a different account posts the command, an allowed account quotes or embeds it in other text, or the event concerns an issue, edited comment, diff-line comment, or another repository
-- **THEN** the system performs no inference and posts no bot response
+- **WHEN** the author is unauthorized or the event concerns an issue, edited comment, diff-line comment, or another repository
+- **THEN** ToFaRev ignores the event without performing inference or posting a bot response
+
+#### Scenario: Invalid command syntax
+- **WHEN** a comment quotes or embeds the command, has additional lines, or supplies an invalid selector
+- **THEN** ToFaRev ignores the comment without performing inference or posting a bot response
 
 #### Scenario: PR attempts to alter authorization
 - **WHEN** a PR changes ownership files or bot configuration to add its author
-- **THEN** the change does not grant that author permission to trigger the reviewer
+- **THEN** authorization still uses the trusted allowlist and GitHub event metadata
 
 ### Requirement: Fixed review revision
 The system SHALL resolve and record an open PR's base and head commits when accepting a request, review the merge-base-to-head change, and retain that revision on retries of the same request. It SHALL support fork PRs and report when the current head differs before publication.

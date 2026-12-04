@@ -1,6 +1,6 @@
 # Install and roll back ToFaRev
 
-The runtime is a reusable GitHub Actions workflow. OpenCode runs once per authorized comment inside an isolated Docker container on a GitHub-hosted Ubuntu runner. There is no continuously running service, webhook server or subscription to PR pushes.
+The runtime is a reusable GitHub Actions workflow. Each authorized comment starts Pi inside an isolated Docker container on a GitHub-hosted Ubuntu runner.
 
 Setup has three parts: publish this code, register the GitHub App that supplies the bot identity, and add a caller workflow to Containerlab. Pushing this repository alone does not activate reviews. GitHub Actions builds the TypeScript and Docker image automatically for each accepted review request.
 

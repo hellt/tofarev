@@ -1,12 +1,15 @@
+import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { GitHub } from './github.js';
 import { admit, beginRequest, parseMarker, statusBody, publishedSessionUrl } from './requests.js';
-import { policyHash } from './opencode.js';
+import { policyHash } from './review-policy.js';
 import { fetchSource, snapshot } from './source.js';
-import { ManifestSchema, RequestSchema, ReviewOutputSchema, SessionUrl } from './types.js';
+import { ManifestSchema, RequestSchema, ReviewOutputSchema, SessionUrl, SourceFileSchema } from './types.js';
 import { renderReport } from './report.js';
 import { allowedSessionUrl } from './pages.js';
 
@@ -30,7 +33,34 @@ export async function prepare(event: unknown, eventName: string, c: Config, api:
     p.request.state = 'failed';
     await api.update(c.repository, p.commentId, statusBody(p.request, 'Source preparation failed. No complete review is available.'));
   }
-  await writeFile(path.join(work, 'prepared.json'), JSON.stringify(p));
+  const manifest = p.manifest;
+  if (manifest) {
+    function* locations() {
+      for (const file of manifest!.files) yield JSON.stringify(file) + '\n';
+    }
+    await pipeline(locations(), createWriteStream(path.join(work, 'locations.jsonl')));
+  }
+  await writeFile(path.join(work, 'prepared.json'), JSON.stringify({ ...p,
+    manifest: manifest ? { ...manifest, files: [], changed: [], notes: manifest.notes.slice(0, 100) } : null,
+  }));
+  return p;
+}
+
+export async function readPrepared(work: string, output?: unknown): Promise<Prepared> {
+  const p = PreparedSchema.parse(await readJson(path.join(work, 'prepared.json')));
+  const value = ReviewOutputSchema.safeParse(output);
+  const findings = value.success ? value.data.result?.findings : undefined;
+  if (!p.manifest || p.manifest.files.length || !findings?.length) return p;
+  const wanted = new Set(findings.map(({ location }) => `${location.revision}:${location.path}`));
+  const input = createReadStream(path.join(work, 'locations.jsonl'));
+  const lines = createInterface({ input });
+  try {
+    for await (const line of lines) {
+      const location = SourceFileSchema.parse(JSON.parse(line));
+      if (wanted.delete(`${location.revision}:${location.path}`)) p.manifest.files.push(location);
+      if (!wanted.size) break;
+    }
+  } finally { lines.close(); input.destroy(); }
   return p;
 }
 async function publicationContext(prepared: unknown, c: Config, api: GitHub) {

@@ -33,11 +33,12 @@ export const ResultSchema = z.strictObject({
 });
 export type Result = z.infer<typeof ResultSchema>;
 export type Changed = { status: string; path: string; oldPath?: string };
-export type SourceFile = { revision: 'head' | 'base'; path: string; lines: number; bytes: number };
+export const SourceFileSchema = z.strictObject({ revision: z.enum(['head', 'base']), path: RelativePath,
+  lines: z.number().int().nonnegative(), bytes: z.number().int().nonnegative() });
+export type SourceFile = z.infer<typeof SourceFileSchema>;
 export const ManifestSchema = z.strictObject({
   version: z.literal(1), head: Sha, base: Sha, mergeBase: Sha,
-  files: z.array(z.strictObject({ revision: z.enum(['head', 'base']), path: RelativePath,
-    lines: z.number().int().nonnegative(), bytes: z.number().int().nonnegative() })),
+  files: z.array(SourceFileSchema),
   changed: z.array(z.strictObject({ status: z.string(), path: RelativePath, oldPath: RelativePath.optional() })),
   notes: z.array(z.string()), incomplete: z.boolean(),
 });

@@ -3,8 +3,8 @@ import path from 'node:path';
 import { config } from './config.js';
 import { GitHub } from './github.js';
 import { admit } from './requests.js';
-import { prepare, progress, publish, readJson } from './pipeline.js';
-import { review } from './opencode.js';
+import { prepare, progress, publish, readJson, readPrepared } from './pipeline.js';
+import { review } from './review.js';
 import { exampleReport } from './preview.js';
 import { consumerWorkflow } from './consumer.js';
 import { evaluate, probe } from './evaluation.js';
@@ -37,9 +37,20 @@ async function main() {
     case 'review': {
       if (!arg) throw new Error('Source directory required');
       let result;
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      const stopAt = Number(process.env.TOFAREV_STOP_AT);
+      const timer = Number.isFinite(stopAt) && stopAt > 0 ? setTimeout(stop, Math.max(0, stopAt - Date.now())) : undefined;
       // TOFAREV_MODEL carries the selector from the PR comment (validated again by the resolver).
-      try { result = await review(arg, c, { model: process.env.TOFAREV_MODEL || undefined }); }
+      try { result = await review(arg, c, { model: process.env.TOFAREV_MODEL || undefined, signal: controller.signal }); }
       catch { result = { result: null, failed: true, notes: ['Reviewer initialization failed; check model access and TOFAREV_API_KEY.'] }; }
+      finally {
+        clearTimeout(timer);
+        process.removeListener('SIGINT', stop);
+        process.removeListener('SIGTERM', stop);
+      }
       console.log(JSON.stringify(result));
       if (result.failed) process.exitCode = 1;
       break;
@@ -47,7 +58,13 @@ async function main() {
     case 'publish': {
       if (!arg) throw new Error('Preparation directory required');
       let result: unknown = null;
-      try { if (extra) result = await readJson(extra, 2_000_000); } catch {}
+      if (extra) {
+        try { result = ReviewOutputSchema.parse(await readJson(extra)); }
+        catch {
+          try { result = ReviewOutputSchema.parse(await readJson(path.join(path.dirname(extra), 'session/progress.json'))); }
+          catch { /* Publication can report an unavailable review. */ }
+        }
+      }
       if (sessionFile) {
         try {
           const session = await readJson(sessionFile, 1024) as { url?: unknown };
@@ -56,7 +73,7 @@ async function main() {
           result = { ...(parsed.success ? parsed.data : { result: null, failed: true, notes: ['Reviewer result was unavailable or invalid.'] }), sessionUrl: url };
         } catch { /* Preserve valid findings if the export was unavailable. */ }
       }
-      const published = await publish(await readJson(path.join(arg, 'prepared.json')), result, c, api(), process.env.TOFAREV_REVIEW_STATUS);
+      const published = await publish(await readPrepared(arg, result), result, c, api(), process.env.TOFAREV_REVIEW_STATUS);
       console.log(JSON.stringify(published));
       if ('state' in published && published.state === 'failed') process.exitCode = 1;
       break;

@@ -20,7 +20,9 @@ export const FAMILIES: Record<string, string[]> = {
 const ALIAS = new Map(Object.entries(FAMILIES).flatMap(([vendor, words]) => words.map(w => [w, vendor] as const)));
 const FAMILY_NAMES = 'Kimi, GLM or DeepSeek';
 
-export type CatalogModel = { id: string; created: number };
+export type CatalogModel = {
+  id: string; created: number; context_length?: number; max_output_tokens?: number; supported_features?: string[];
+};
 export type Resolution = { id: string } | { error: string };
 
 type Parsed = { vendor?: string; versions: string[]; revisions: string[]; words: string[] };
@@ -94,13 +96,21 @@ export function resolveModel(selector: string, catalog: CatalogModel[]): Resolut
 
 // Chat models in the three families that support tool calling (review and
 // digest agents both need tools).
-export async function fetchCatalog(key: string, transport: typeof fetch = fetch): Promise<CatalogModel[]> {
+export async function fetchCatalog(key: string, transport: typeof fetch = fetch, exact?: string): Promise<CatalogModel[]> {
   const response = await transport(`${ENDPOINT}/models?verbose=true`, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error('Token Factory model catalog unavailable');
-  const data = await response.json() as { data?: { id?: unknown; created?: unknown; supported_features?: unknown }[] };
-  return (data.data ?? []).flatMap(m => typeof m.id === 'string' && ModelId.safeParse(m.id).success && vendorOf(m.id) in FAMILIES
+  const data = await response.json() as { data?: Record<string, unknown>[] };
+  return (data.data ?? []).flatMap(m => typeof m.id === 'string' && ModelId.safeParse(m.id).success && (vendorOf(m.id) in FAMILIES || m.id === exact)
     && Array.isArray(m.supported_features) && m.supported_features.includes('tools')
-    ? [{ id: m.id, created: typeof m.created === 'number' ? m.created : 0 }] : []);
+    ? [{ id: m.id, created: typeof m.created === 'number' ? m.created : 0,
+      ...(capacity(m.context_length) ? { context_length: capacity(m.context_length) } : {}),
+      ...(capacity(m.max_output_tokens ?? m.max_completion_tokens) ? { max_output_tokens: capacity(m.max_output_tokens ?? m.max_completion_tokens) } : {}),
+      ...(capacity(m.context_length) ? { supported_features: m.supported_features.filter((f): f is string => typeof f === 'string') } : {}),
+    }] : []);
+}
+
+function capacity(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 // A trusted exact id is used as is; anything else is resolved against the catalog.

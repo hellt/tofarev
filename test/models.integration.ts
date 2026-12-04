@@ -4,13 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../src/config.js';
-import { review } from '../src/opencode.js';
+import { review } from '../src/review.js';
 import { digest } from '../src/digest.js';
 import { evaluationSource, cases } from '../src/evaluation.js';
 import { item, promptText } from './digest.test.js';
 
 const catalog = [
-  { id: 'zai-org/GLM-5.3', created: 1789085803 }, { id: 'zai-org/GLM-5.3-Flash', created: 1789524983 },
+  { id: 'zai-org/GLM-5.3', created: 1789085803, context_length: 1_048_576, max_output_tokens: 55_000 }, { id: 'zai-org/GLM-5.3-Flash', created: 1789524983 },
   { id: 'moonshotai/Kimi-K3', created: 1785110400 }, { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', created: 1792629387 },
 ];
 const sse = (content: string) => {
@@ -23,7 +23,9 @@ test('a requested model is resolved, the only model the proxy forwards, and repo
   try {
     const seen: string[] = [];
     const out = await review(dir, config({ limits: { durationMs: 45_000 } }), { key: 'fake', model: 'z.ai/glm 5.3', catalog, transport: (async (_u: string, init: RequestInit) => {
-      seen.push(JSON.parse(String(init.body)).model);
+      const body = JSON.parse(String(init.body));
+      seen.push(body.model);
+      assert.equal(body.max_tokens, 55_000);
       return sse(JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }));
     }) as typeof fetch });
     assert.equal(out.failed, false, JSON.stringify(out));
