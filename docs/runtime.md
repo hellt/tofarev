@@ -1,6 +1,9 @@
 # Runtime
 
-Both workflows build the same review image with Node.js 24.20.0 and `npm ci --ignore-scripts`. The lockfile pins `@earendil-works/pi-coding-agent` 1.8.0 and `tokenfactory-pi` 0.3.0. The Dockerfile pins the Node image by digest and installs Debian ripgrep 13.0.0-4+b2. [Pi SDK](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/sdk.md) · [Token Factory extension](https://github.com/mosquito/tokenfactory-pi)
+Both workflows build the same review image with Node.js 24.20.0 and `npm ci --ignore-scripts`. The Dockerfile pins the Node image by digest and installs Debian ripgrep 13.0.0-4+b2. [Dockerfile](../Dockerfile) · [npm lockfile](../package-lock.json)
+
+- Pi SDK `@earendil-works/pi-coding-agent@1.8.0`. [Version pin](../package.json#L27) · [Upstream SDK documentation](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/sdk.md)
+- Token Factory extension `tokenfactory-pi@0.3.0`. [Version pin](../package.json#L29) · [Upstream extension](https://github.com/mosquito/tokenfactory-pi)
 
 The parent starts Pi in a temporary directory with an allowlisted environment and in-memory settings. It loads the Token Factory extension through its exported factory and disables automatic resource discovery. The extension registers the selected model for the loopback inference proxy with a placeholder credential. The proxy uses `TOFAREV_API_KEY`, enforces the model ID, and forwards `/chat/completions` to Token Factory. It applies the configured reasoning effort and retries transient failures up to three times. Logs include counts, request sizes, and timings.
 

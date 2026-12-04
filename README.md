@@ -15,7 +15,8 @@ npm run test:container
 npm run preview
 ```
 
-Requires Node.js 24.20.0. The Docker image includes Pi and the [Token Factory extension](https://github.com/mosquito/tokenfactory-pi).
+Requires Node.js 24.20.0. The Docker image pins Pi to `@earendil-works/pi-coding-agent@1.8.0` and the Token Factory extension to `tokenfactory-pi@0.3.0`. [Version pins](package.json#L27-L29)
+
 Review processes every changed text range, compacting context as needed. Set `shareSessions: true` to publish session transcripts during and after a review. See the [session configuration](docs/configuration.md).
 
 - [Installation and rollback](docs/install.md)
