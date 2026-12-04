@@ -8,6 +8,7 @@ import os from 'node:os';
 import { parse } from 'yaml';
 import { consumerWorkflow } from '../src/consumer.js';
 import { exampleReport } from '../src/preview.js';
+import { config } from '../src/config.js';
 
 test('workflow pins dependencies and confines credentials to their jobs and steps', async () => {
   const workflow = parse(await readFile('.github/workflows/review.yml', 'utf8'));
@@ -20,14 +21,17 @@ test('workflow pins dependencies and confines credentials to their jobs and step
     }
     const json = JSON.stringify(job);
     assert.equal(json.includes('secrets.TOFAREV_API_KEY'), name === 'review');
-    assert.equal(json.includes('secrets.TOFAREV_APP_PRIVATE_KEY'), name !== 'review');
+    assert.equal(json.includes('secrets.TOFAREV_BOT_TOKEN'), name !== 'review');
+    for (const step of job.steps.filter((step: any) => JSON.stringify(step).includes('secrets.TOFAREV_BOT_TOKEN'))) {
+      assert.match(step.run, /node dist\/src\/cli\.js (?:prepare|progress|publish) /);
+    }
     assert.ok(!json.includes('secrets: inherit'));
   }
   const review = JSON.stringify(workflow.jobs.review);
   for (const flag of ['--read-only', '--cap-drop ALL', 'no-new-privileges', 'dst=/source,readonly', '/home/node:rw']) assert.ok(review.includes(flag));
   const isolated = workflow.jobs.review.steps.find((s: any) => s.name === 'Run isolated reviewer');
   assert.ok(!JSON.stringify(isolated).includes('TOFAREV_PAGES_DEPLOY_KEY'));
-  assert.ok(!JSON.stringify(isolated).includes('TOFAREV_APP_PRIVATE_KEY'));
+  assert.ok(!JSON.stringify(isolated).includes('TOFAREV_BOT_TOKEN'));
   assert.ok(!review.includes('TOFAREV_GITHUB_TOKEN')); assert.ok(!review.includes('docker.sock'));
   assert.match(workflow.jobs.publish.if, /always\(\)/);
   assert.deepEqual(workflow.jobs.publish.needs, ['prepare', 'review', 'progress']);
@@ -39,6 +43,10 @@ test('workflow pins dependencies and confines credentials to their jobs and step
   assert.equal(consumer.permissions.actions, 'read');
   assert.deepEqual(consumer.on.issue_comment.types, ['created']);
   assert.equal(consumer.jobs.review.secrets.TOFAREV_API_KEY, '${{ secrets.TOFAREV_API_KEY }}');
+  assert.equal(consumer.jobs.review.secrets.TOFAREV_BOT_TOKEN, '${{ secrets.TOFAREV_BOT_TOKEN }}');
+  assert.match(consumer.jobs.review.if, /'@tofarev'.*'\/tofarev'/);
+  const trusted = consumer.jobs.review.with.trusted_config.replace('${{ vars.TOFAREV_BOT_USER_ID }}', '17');
+  assert.equal(config(JSON.parse(trusted)).botUserId, 17);
   for (const key of Object.keys(consumer.jobs.review.with)) assert.ok(workflow.on.workflow_call.inputs[key]);
   for (const key of Object.keys(consumer.jobs.review.secrets)) assert.ok(workflow.on.workflow_call.secrets[key]);
   assert.throws(() => consumerWorkflow('owner/tofarev', 'main'));
@@ -89,8 +97,11 @@ test('review workflow exposes the live link before completion and preserves the 
 test('a requested model reaches the review container only through an environment variable', async () => {
   const workflow = parse(await readFile('.github/workflows/review.yml', 'utf8'));
   assert.equal(workflow.jobs.prepare.outputs.model, '${{ steps.prepare.outputs.model }}');
+  assert.equal(workflow.jobs.prepare.outputs.model_id, '${{ steps.prepare.outputs.model_id }}');
   const step = workflow.jobs.review.steps.find((s: any) => s.name === 'Run isolated reviewer');
   assert.equal(step.env.TOFAREV_MODEL, '${{ needs.prepare.outputs.model }}');
+  assert.equal(step.env.TOFAREV_MODEL_ID, '${{ needs.prepare.outputs.model_id }}');
   assert.ok(step.run.includes('--env TOFAREV_MODEL '));
+  assert.ok(step.run.includes('--env TOFAREV_MODEL_ID '));
   assert.ok(!step.run.includes('${{'), 'no expression is interpolated into the script');
 });

@@ -1,39 +1,31 @@
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolveModel } from '../src/models.js';
-import { catalog } from './models.test.js';
+import { access, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { resolveReviewModel } from '../src/model-registry.js';
+import { loadModelRegistry } from '../src/review-models.js';
 
-// docs/models.md links each mapping to its defining lines as [`symbol`](../file#Lx-Ly).
-// Keep those links and the examples table honest as the code moves.
 const doc = await readFile('docs/models.md', 'utf8');
 
-test('every code link in docs/models.md points at the symbol it names', async () => {
-  const links = [...doc.matchAll(/\[`((?:[^`\\]|\\.)+)`\]\(\.\.\/([^)#\s]+)#L(\d+)(?:-L(\d+))?\)/g)];
-  assert.ok(links.length >= 25, `only ${links.length} code links found`);
-  for (const [, text, file, from, to] of links) {
-    if (text === file) continue;
-    const lines = (await readFile(file!, 'utf8')).split('\n').slice(Number(from) - 1, Number(to ?? from)).join('\n');
-    assert.ok(lines.includes(text!.replace(/\\\|/g, '|')), `${file}#L${from}${to ? `-L${to}` : ''} no longer contains \`${text}\``);
-  }
+test('model documentation links to the grouped registry and report docs', async () => {
+  assert.match(doc, /\]\(\.\.\/models\.yaml\)/);
+  for (const [, target] of doc.matchAll(/\]\(([^):#]+)\)/g)) await access(path.join('docs', target!));
 });
 
-test('every example in docs/models.md resolves as documented', () => {
-  const section = doc.split('\n## Examples\n')[1]!.split('\n## ')[0]!;
-  const errors: Record<string, RegExp> = { ambiguous: /ambiguous across vendors/, 'no match': /matches no Kimi, GLM or DeepSeek/, 'invalid selector': /is not valid/ };
-  let checked = 0;
-  for (const row of section.split('\n').filter(l => l.startsWith('| `'))) {
-    const [selectors, result] = row.slice(2, -2).split(' | ') as [string, string];
-    const id = result.match(/^`([^`]+)`$/)?.[1];
-    for (const [, selector] of selectors.matchAll(/`([^`]+)`/g)) {
-      const resolved = resolveModel(selector!, catalog);
-      if (id) assert.deepEqual(resolved, { id }, selector);
-      else {
-        const kind = result.match(/^Error: (ambiguous|no match|invalid selector)\./)?.[1];
-        assert.ok(kind && 'error' in resolved && errors[kind]!.test(resolved.error), `${selector}: ${JSON.stringify(resolved)}`);
-      }
-      checked++;
+test('model examples resolve against the deployed registry', async () => {
+  const registry = await loadModelRegistry();
+  const examples = doc.split('\n## Examples\n')[1]!.split('\n## ')[0]!;
+  const checked = new Set<string>();
+  for (const row of examples.split('\n').filter(line => line.startsWith('| `'))) {
+    const [selectors, expected] = row.slice(2, -2).split(' | ');
+    for (const [, selector] of selectors!.matchAll(/`([^`]+)`/g)) {
+      const result = resolveReviewModel(selector!, registry);
+      if (expected === 'Error with supported selectors') {
+        assert.ok('error' in result, selector);
+        assert.match(result.error, /Supported selectors/);
+      } else assert.deepEqual(result, { id: expected!.slice(1, -1) }, selector);
+      checked.add(selector!);
     }
   }
-  assert.equal(checked, 38);
+  for (const alias of registry.keys()) assert.ok(checked.has(alias), `${alias} has no example`);
 });

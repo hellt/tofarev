@@ -11,6 +11,7 @@ import { item, promptText } from './digest.test.js';
 
 const catalog = [
   { id: 'zai-org/GLM-5.3', created: 1789085803, context_length: 1_048_576, max_output_tokens: 55_000 }, { id: 'zai-org/GLM-5.3-Flash', created: 1789524983 },
+  { id: 'zai-org/GLM-5.4', created: 1796300000, context_length: 1_048_576, max_output_tokens: 55_000 },
   { id: 'moonshotai/Kimi-K3', created: 1785110400 }, { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', created: 1792629387 },
 ];
 const sse = (content: string) => {
@@ -35,6 +36,27 @@ test('a requested model is resolved, the only model the proxy forwards, and repo
     const unknown = await review(dir, config(), { key: 'fake', model: 'glm 9', catalog, transport: (async () => { calls++; throw new Error('no inference'); }) as typeof fetch });
     assert.equal(unknown.failed, true); assert.equal(calls, 0);
     assert.match(unknown.modelError!, /`glm 9` matches no Kimi, GLM or DeepSeek model/);
+
+    for (const [selectors, expected] of [
+      [{ model: 'glm' }, 'zai-org/GLM-5.4'],
+      [{ model: 'glm', modelId: 'zai-org/GLM-5.3' }, 'zai-org/GLM-5.3'],
+      [{}, 'zai-org/GLM-5.3-Flash'],
+    ] as const) {
+      const selected = await review(dir, config(), { key: 'fake', catalog, ...selectors, transport: (async (_u: string, init: RequestInit) => {
+        assert.equal(JSON.parse(String(init.body)).model, expected);
+        return sse(JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }));
+      }) as typeof fetch });
+      assert.equal(selected.failed, false, JSON.stringify(selected));
+      assert.equal(selected.model, expected);
+    }
+    for (const unavailable of [[], [{ id: 'zai-org/GLM-5.4', created: 0, context_length: 1_048_576, supported_features: ['reasoning'] }]]) {
+      const result = await review(dir, config(), { key: 'fake', model: 'glm', catalog: unavailable,
+        transport: (async () => { calls++; throw new Error('no inference'); }) as typeof fetch });
+      assert.equal(result.failed, true);
+      assert.equal(result.model, 'zai-org/GLM-5.4');
+      assert.match(result.modelError!, /unavailable with tool calling/);
+    }
+    assert.equal(calls, 0);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

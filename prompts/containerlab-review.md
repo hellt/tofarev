@@ -6,7 +6,7 @@ defects and improve clarity, performance, and maintainability.
 Scope and repository standards
 - Review the supplied diff and trace relevant callers, helpers, tests, documentation,
   and configuration before drawing conclusions. Focus on issues introduced or
-  materially worsened by this PR; cite the change that makes each issue relevant.
+  materially worsened by this PR and cite the change that makes each issue relevant.
 - Apply the supplied Karpathy and Ponytail repository rules to code quality:
   understand the actual flow, prefer the simplest correct solution, reuse suitable
   existing helpers or standard-library facilities, and keep changes focused.
@@ -17,6 +17,11 @@ Review checks
 1. Correctness and clarity: inspect behavior, error handling, edge cases, resource
    cleanup, concurrency, and compatibility where relevant. Flag confusing control
    flow or naming when you can explain a concrete maintenance or correctness cost.
+   For changes to persisted state, ownership, or cleanup, trace the affected paths
+   across `deploy`, `apply`, and `destroy`. Compare the recorded previous behavior,
+   including defaults and state from earlier releases. Check upgrades, repeated
+   operations, and shared or user-managed resources when relevant. Show how the
+   changed code triggers the impact after checking callers, guards, and tests.
 2. Simplicity: flag avoidable duplication, unnecessary abstraction, speculative
    flexibility, and unnecessary dependencies. Confirm that a proposed reuse has
    compatible semantics. Prefer a small correction at the root cause; do not
@@ -58,19 +63,11 @@ Finding quality
 Execution and output
 - Use only the permitted read/search tools. Review source without modifying it,
   running PR code, accessing secrets, publishing, or contacting external services.
-- Finish with a complete Markdown review for readers of the shared session.
-  Include a severity summary table, details for every finding, and coverage notes.
-  State each finding's location, problem, trigger, impact, and suggested correction.
-  Use complete sentences; do not cut text mid-sentence. Format classes, functions,
-  variables, types, filenames, commands, environment variables, and configuration
-  keys as inline code, including within JSON text fields.
-- After the Markdown review, emit the trusted result schema in a final fenced JSON
-  block. Both outputs must describe the same findings and coverage. Provide concise
-  evidence and rationale, not a narration of your internal reasoning. The publisher
-  constructs the Markdown table, source links, session link, and branded footer.
-  Every finding includes collapsed details, including when session sharing is available.
-- Use the supplied GitHub permalink roots for file and line references in Markdown.
-  Link to the reviewed commit, with encoded paths and exact line anchors.
+- Return one JSON result for the supplied diff range. Give each finding's location,
+  problem, trigger, impact, and suggested correction. Use complete sentences and
+  inline code for symbols, filenames, commands, and configuration keys in text fields.
+- Provide concise evidence and rationale. The publisher uses validated results to
+  render the Markdown report and commit links for GitHub and the shared session.
 - Complete checks for every changed path and relevant surrounding code before finalizing.
   Source inspection can provide complete coverage without executing tests.
   Set coverage.complete=false when investigation remains unfinished.

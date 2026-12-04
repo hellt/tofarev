@@ -10,6 +10,7 @@ export const ConfigSchema = z.strictObject({
   repositoryId: z.number().int().positive().default(290960521),
   allowedUsers: z.array(z.string().regex(/^[\w-]+$/)).min(1).default(['hellt', 'flosch62', 'kaelemc']),
   appSlug: z.string().regex(/^[a-z0-9-]+$/).default('tofarev'),
+  botUserId: z.number().int().positive().optional(),
   // An exact id (used as is) or a selector resolved against the catalog.
   model: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9 ._/:-]*$/).default(MODEL),
   shareSessions: z.boolean().default(false),

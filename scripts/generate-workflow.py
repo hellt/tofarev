@@ -37,17 +37,16 @@ jobs:
       github.event.issue.pull_request &&
       github.event.comment.user.type == 'User' &&
       contains(fromJSON('["hellt","flosch62","FloSch62","kaelemc"]'), github.event.comment.user.login) &&
-      contains(github.event.comment.body, '/tofarev review')
+      (contains(github.event.comment.body, '@tofarev') || contains(github.event.comment.body, '/tofarev'))
     uses: __BOT_REPOSITORY__/.github/workflows/review.yml@__BOT_REF__
     with:
       bot_repository: __BOT_REPOSITORY__
       bot_ref: __BOT_REF__
-      app_client_id: ${{ vars.TOFAREV_APP_CLIENT_ID }}
-      trusted_config: '{"shareSessions":true}'
+      trusted_config: '{"shareSessions":true,"botUserId":${{ vars.TOFAREV_BOT_USER_ID }}}'
     secrets:
       TOFAREV_API_KEY: ${{ secrets.TOFAREV_API_KEY }}
       TOFAREV_PAGES_DEPLOY_KEY: ${{ secrets.TOFAREV_PAGES_DEPLOY_KEY }}
-      TOFAREV_APP_PRIVATE_KEY: ${{ secrets.TOFAREV_APP_PRIVATE_KEY }}
+      TOFAREV_BOT_TOKEN: ${{ secrets.TOFAREV_BOT_TOKEN }}
 """
 
 

@@ -1,6 +1,12 @@
 # Report previews
 
-The [shared-session preview](examples/shared.md) shows the summary table, collapsed finding details, and session link. Its session URL is illustrative. Run `npm run preview -- shared` to reproduce it.
+The shared preview shows the summary table, collapsed details, session link, and inline review link. Run `npm run preview -- shared` to reproduce it. [Shared preview](examples/shared.md)
+
+## Inline findings
+
+ToFaRev can submit one advisory GitHub `COMMENT` review for the recorded head. Verified additions and deletions get inline comments under **Files changed**. Each comment gives the severity, problem, trigger, impact, and correction. The status comment links to the inline review.
+
+When a finding lacks a valid diff anchor, its full details stay in the status comment. This also covers a changed PR comparison or a GitHub inline publication failure. Those findings keep their original commit links. Reruns recover an existing inline review by its request marker and verified author. [GitHub reviews](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
 
 Run `npm run preview` or `npm run preview -- partial`. To save clean Markdown without npm's log preamble:
 
@@ -19,7 +25,7 @@ The footer displays `Powered by` and the official Nebius Token Factory logo, lin
 
 The final report footer also names the model that ran. A middle dot follows the Token Factory logo, then the vendor mark at 20 pixels high, then the model name in grey: for example `· [Z.ai mark] GLM-5.3`. GitHub Markdown has no colour syntax, so the name is written as GitHub math, ``$`\color{gray}\textsf{GLM-5.3}`$``, which GitHub renders as grey text. Chrome shows it in the math font, which is a serif. Email notifications do not render math and show the TeX source instead. The marks come from the Token Factory model catalog; see [vendor mark provenance](../assets/models/README.md). A model from another vendor shows its name without a mark. Status comments keep the plain footer, because the model is resolved only when the review runs.
 
-The generated caller enables public session exports with `trusted_config: '{"shareSessions":true}'`. Conversation messages and source excerpts are published to the configured GitHub Pages repository. The default index is [hellt.github.io/tofarev](https://hellt.github.io/tofarev/). The inference key stays in the parent proxy, and GitHub/Pages credentials stay outside the review container.
+The generated Caller workflow sets `shareSessions` to `true`. GitHub Pages hosts the exported conversation and source excerpts. The inference proxy holds its own key. GitHub publishing and Pages credentials stay outside the review container. [Default session index](https://hellt.github.io/tofarev/)
 
 The runner captures Pi activity in `snapshot.json` and publishes it at the same URL during and after review. The default publication interval is two minutes. The status publisher adds the session link before `Workflow run`. Running pages refresh every minute and show the latest snapshot time. The viewer renders messages and tool output as text and offers a `session.json` download. The final comment includes validated findings even when an export fails.
 

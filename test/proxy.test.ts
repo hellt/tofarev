@@ -110,19 +110,29 @@ test('hanging digest provider obeys its deadline', async () => {
 
 });
 test('evaluation scoring counts duplicate findings as false positives and checks severity/coverage', () => {
-  assert.equal(cases.length, 10);
+  assert.equal(cases.length, 12);
   const c = cases.find(c => c.name === 'duplicate-root-causes')!;
   const f = { priority: 'P2' as const, title: 'Division by zero', location: { revision: 'head' as const, path: 'core/ratio.go', start: 2, end: 2 }, problem: 'panic', impact: 'crash', trigger: 'zero', suggestion: 'guard' };
-  assert.deepEqual(score(c, { version: 1, findings: [f, f], coverage: { complete: true, notes: [] } }), { name: c.name, expected: 1, matched: 1, missed: 0, falsePositives: 1, correctSeverity: 1, completeCoverage: true });
+  const unrelated = { ...f, location: { ...f.location, path: 'core/other.go' } };
+  assert.deepEqual(score(c, { version: 1, findings: [f, f, unrelated], coverage: { complete: true, notes: [] } }), {
+    name: c.name, expected: 1, matched: 1, missed: 0, falsePositives: 2, duplicates: 1, unsupported: 1,
+    correctSeverity: 1, completeCoverage: true,
+  });
   assert.equal(score(c, null).missed, 1);
+  for (const name of ['shared-ownership-upgrade', 'user-managed-bridge']) {
+    const lifecycle = cases.find(entry => entry.name === name)!;
+    assert.equal(lifecycle.expected.length, 1);
+    assert.equal(score(lifecycle, null).missed, 1);
+  }
 });
 
-test('review parser accepts readable Markdown before final JSON and rejects invalid final output', () => {
+test('review parser accepts one JSON result in a raw or fenced response', () => {
   const result = { version: 1, findings: [], coverage: { complete: true, notes: [] } };
   const block = '\x60\x60\x60json\n' + JSON.stringify(result) + '\n\x60\x60\x60';
-  assert.deepEqual(parseReviewResult('# Review\n\nNo findings.\n\n' + block), result);
+  assert.deepEqual(parseReviewResult(block), result);
   assert.deepEqual(parseReviewResult(JSON.stringify(result)), result);
-  assert.deepEqual(parseReviewResult('\x60\x60\x60json\n{}\n\x60\x60\x60\n' + block), result);
+  assert.throws(() => parseReviewResult('# Review\n\nNo findings.\n\n' + block));
+  assert.throws(() => parseReviewResult('\x60\x60\x60json\n{}\n\x60\x60\x60\n' + block));
   assert.throws(() => parseReviewResult(block + '\nextra output'));
   assert.throws(() => parseReviewResult('\x60\x60\x60json\n{}\n\x60\x60\x60'));
   assert.throws(() => parseReviewResult(JSON.stringify({ ...result, sessionUrl: 'https://evil.example' })));
