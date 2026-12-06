@@ -77,7 +77,7 @@ export async function probe() {
   if (!catalog.data?.some(m => m.id === MODEL)) throw new Error('Required model unavailable');
   const dir = await evaluationSource(cases[cases.length - 1]!); let toolEvidence = false;
   try {
-    const out = await review(dir, config(), { key, onToolResult: () => { toolEvidence = true; } });
+    const out = await review(dir, config({ model: MODEL }), { key, onToolResult: () => { toolEvidence = true; } });
     if (out.failed || !out.result || !toolEvidence) throw new Error('Live model/tool-calling compatibility probe failed');
     return { model: MODEL, modelAccess: true, toolCalling: true, structuredResult: true };
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -88,7 +88,7 @@ export async function evaluate(selected?: string) {
   const scores = [];
   for (const test of selectedCases) {
     const dir = await evaluationSource(test);
-    try { const out = await review(dir, config(), { key }); scores.push({ ...score(test, out.result), executionFailed: out.failed, notes: out.notes }); }
+    try { const out = await review(dir, config({ model: MODEL }), { key }); scores.push({ ...score(test, out.result), executionFailed: out.failed, notes: out.notes }); }
     finally { await rm(dir, { recursive: true, force: true }); }
   }
   return { model: MODEL, policyHash: await policyHash(), scores };

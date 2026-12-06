@@ -41,8 +41,9 @@ Update the YAML and advance the Caller workflow pin to promote a new release. Th
 
 ## Default model
 
-`@tofarev review` uses trusted `model` configuration. The default is `zai-org/GLM-5.3-Flash`.
-A trusted exact provider ID bypasses selector matching. The Digest writer resolves its `model` setting through the Token Factory catalog.
+`@tofarev review` uses `glm` by default. The deployed `models.glm.latest` currently selects `zai-org/GLM-5.4`.
+Set `model` in trusted configuration to change the default. A trusted exact provider ID bypasses selector matching.
+The Digest writer defaults to `zai-org/GLM-5.3-Flash` and resolves selectors through the Token Factory catalog.
 
 ```json
 { "model": "zai-org/GLM-5.3" }
@@ -54,6 +55,6 @@ For an override, the Review job verifies the selected ID, tool support, and cont
 If selection or access fails, the status comment identifies the failure before inference can use another model.
 The final report names the exact model that ran. [Reports](reports.md)
 
-Pi uses the model's `context_length` for automatic compaction. The trusted default can use its documented 1,048,576-token context window.
+Pi uses the model's `context_length` for automatic compaction. When GLM-5.3-Flash is the trusted default, ToFaRev can use its documented 1,048,576-token context window.
 The proxy uses `max_output_tokens` or `max_completion_tokens` when the catalog provides a response limit.
-[Default model documentation](https://nebius.com/models/zai-org/GLM-5.3-Flash)
+[GLM-5.3-Flash documentation](https://nebius.com/models/zai-org/GLM-5.3-Flash)

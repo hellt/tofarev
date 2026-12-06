@@ -3,11 +3,15 @@
 ## MODIFIED Requirements
 
 ### Requirement: Token Factory model
-ToFaRev SHALL select one Token Factory model for each review. The default SHALL be `zai-org/GLM-5.3-Flash`. The inference proxy SHALL accept only the selected model ID and authenticate to Token Factory with `TOFAREV_API_KEY`. The review process SHALL receive only a placeholder credential for the local proxy.
+ToFaRev SHALL select one Token Factory model for each review. A review without a model override or trusted default SHALL resolve `glm` from `models.glm.latest` in the deployed `models.yaml`. The inference proxy SHALL accept only the selected model ID and authenticate to Token Factory with `TOFAREV_API_KEY`. The review process SHALL receive only a placeholder credential for the local proxy.
 
 #### Scenario: Configured model is available
 - **WHEN** a valid request reaches inference with a working Token Factory key
 - **THEN** the selected model reviews the supplied PR context through the inference proxy
+
+#### Scenario: Bare command uses the default family
+- **WHEN** a maintainer requests a review without `model=` and trusted configuration supplies no model
+- **THEN** the request records the exact ID configured as `models.glm.latest` and uses it for inference
 
 #### Scenario: Exact model in trusted configuration
 - **WHEN** trusted configuration supplies an exact model ID and the request supplies no override

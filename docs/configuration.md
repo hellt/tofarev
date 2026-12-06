@@ -8,7 +8,7 @@ All settings are validated; unknown keys are errors. The endpoint is fixed to `h
 | --- | --- |
 | `botUserId` | Numeric ID of `tofarev`. Required for GitHub publication. |
 | `appSlug` | `tofarev`. Used to identify legacy App status comments during migration. |
-| `model` | `zai-org/GLM-5.3-Flash`; an exact ID, or a Kimi, GLM or DeepSeek selector such as `glm 5.3` |
+| `model` | PR reviews default to `glm` from `models.yaml`. Digests default to `zai-org/GLM-5.3-Flash`. Accepts an exact ID or a model selector. |
 | `limits.durationMs` | Digest only. 1800000 (30 minutes). |
 | `shareSessions` | false in the CLI; true in the generated public-repository caller |
 | `sessionPages.repository` | `hellt/tofarev`; publishes to its `gh-pages` branch |

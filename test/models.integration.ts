@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { config } from '../src/config.js';
+import { config, MODEL } from '../src/config.js';
 import { review } from '../src/review.js';
 import { digest } from '../src/digest.js';
 import { evaluationSource, cases } from '../src/evaluation.js';
@@ -37,12 +37,13 @@ test('a requested model is resolved, the only model the proxy forwards, and repo
     assert.equal(unknown.failed, true); assert.equal(calls, 0);
     assert.match(unknown.modelError!, /`glm 9` matches no Kimi, GLM or DeepSeek model/);
 
-    for (const [selectors, expected] of [
-      [{ model: 'glm' }, 'zai-org/GLM-5.4'],
-      [{ model: 'glm', modelId: 'zai-org/GLM-5.3' }, 'zai-org/GLM-5.3'],
-      [{}, 'zai-org/GLM-5.3-Flash'],
+    for (const [settings, selectors, expected] of [
+      [{ model: MODEL }, { model: 'glm' }, 'zai-org/GLM-5.4'],
+      [{}, { model: 'glm', modelId: 'zai-org/GLM-5.3' }, 'zai-org/GLM-5.3'],
+      [{}, {}, 'zai-org/GLM-5.4'],
+      [{ model: MODEL }, {}, MODEL],
     ] as const) {
-      const selected = await review(dir, config(), { key: 'fake', catalog, ...selectors, transport: (async (_u: string, init: RequestInit) => {
+      const selected = await review(dir, config(settings), { key: 'fake', catalog, ...selectors, transport: (async (_u: string, init: RequestInit) => {
         assert.equal(JSON.parse(String(init.body)).model, expected);
         return sse(JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }));
       }) as typeof fetch });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fixture } from './source.test.js';
 import { bot, event, request } from './requests.test.js';
-import { catalog, sse } from './fake-inference.js';
+import { catalog, REVIEW_MODEL, sse } from './fake-inference.js';
 import { config } from '../src/config.js';
 import { GitHub } from '../src/github.js';
 import { git } from '../src/source.js';
@@ -18,6 +18,7 @@ test('offline end-to-end: admission, immutable snapshot, Pi/model, validation, t
   const f = await fixture(); const work = await mkdtemp(path.join(os.tmpdir(), 'tofarev-e2e-'));
   let comment: any = null, calls = 0, posts = 0, rejectPublication = false, moved = false;
   const e = event();
+  e.comment.body = '@tofarev review';
   const publisher = config({ botUserId: bot.id });
   const api = new GitHub('publisher-secret', (async (url, init) => {
     calls++; const u = String(url), method = init?.method;
@@ -34,16 +35,22 @@ test('offline end-to-end: admission, immutable snapshot, Pi/model, validation, t
     assert.equal(await prepare(event('intruder'), 'issue_comment', publisher, api, work, f.request.runUrl), null); assert.equal(calls, 0);
     const p = await prepare(e, 'issue_comment', publisher, api, work, f.request.runUrl, `file://${f.dir}/.git`);
     assert.ok(p?.ready); assert.equal(p.manifest?.incomplete, true); // unsupported changed files disclosed
+    assert.equal(p.request.model, undefined);
+    assert.equal(p.request.modelId, REVIEW_MODEL);
     const session = { url: 'https://hellt.github.io/tofarev/sessions/290960521/123-1/' };
     assert.equal((await progress(p, session, config({ ...publisher, shareSessions: true }), api)).skipped, false);
     assert.ok(comment.body.indexOf('[Session log]') < comment.body.indexOf('[Workflow run]'));
     await assert.rejects(progress(p, { url: 'https://attacker.example/session' }, config({ ...publisher, shareSessions: true }), api));
     let modelCalls = 0;
-    const out = await review(path.join(work, 'source'), config({ limits: { durationMs: 30_000 } }), { catalog, key: 'inference-secret', transport: (async () => {
-      modelCalls++;
-      return sse({ role: 'assistant', content: JSON.stringify({ version: 1, findings: [{ priority: 'P4', title: 'Fixture finding', location: { revision: 'head', path: 'new.go', start: 1, end: 1 }, problem: 'fixture evidence', trigger: 'fixture trigger', impact: 'fixture cost', suggestion: 'fixture fix' }], coverage: { complete: true, notes: [] } }) });
-    }) as typeof fetch });
+    const out = await review(path.join(work, 'source'), config({ limits: { durationMs: 30_000 } }), {
+      catalog, key: 'inference-secret', modelId: p.request.modelId, transport: async (_url, init) => {
+        assert.equal(JSON.parse(String(init?.body)).model, REVIEW_MODEL);
+        modelCalls++;
+        return sse({ role: 'assistant', content: JSON.stringify({ version: 1, findings: [{ priority: 'P4', title: 'Fixture finding', location: { revision: 'head', path: 'new.go', start: 1, end: 1 }, problem: 'fixture evidence', trigger: 'fixture trigger', impact: 'fixture cost', suggestion: 'fixture fix' }], coverage: { complete: true, notes: [] } }) });
+      },
+    });
     assert.equal(modelCalls, 1); assert.ok(out.result);
+    assert.equal(out.model, REVIEW_MODEL);
     moved = true;
     rejectPublication = true;
     await assert.rejects(publish(p, out, publisher, api), e => e instanceof Error && !e.message.includes('publisher-secret'));

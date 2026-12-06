@@ -1,7 +1,6 @@
 import { z } from 'zod';
 
-// Default model. Trusted configuration may set `model`, and an allowed
-// commenter may request another (see models.ts).
+// Default for digests and the pinned model for policy evaluation.
 export const MODEL = 'zai-org/GLM-5.3-Flash';
 export const ENDPOINT = 'https://api.tokenfactory.nebius.com/v1';
 export const Rules = ['.cursor/rules/karpathy-guidelines.mdc', '.cursor/rules/ponytail.mdc'] as const;
@@ -11,8 +10,8 @@ export const ConfigSchema = z.strictObject({
   allowedUsers: z.array(z.string().regex(/^[\w-]+$/)).min(1).default(['hellt', 'flosch62', 'kaelemc']),
   appSlug: z.string().regex(/^[a-z0-9-]+$/).default('tofarev'),
   botUserId: z.number().int().positive().optional(),
-  // An exact id (used as is) or a selector resolved against the catalog.
-  model: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9 ._/:-]*$/).default(MODEL),
+  // The review and digest entry points supply their own defaults.
+  model: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9 ._/:-]*$/).optional(),
   shareSessions: z.boolean().default(false),
   sessionPages: z.strictObject({
     repository: z.string().max(201).regex(/^[a-zA-Z0-9][\w.-]*\/[a-zA-Z0-9][\w.-]*$/).default('hellt/tofarev'),

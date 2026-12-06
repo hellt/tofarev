@@ -10,7 +10,7 @@ TOFAREV_LIVE=1 npm run evaluate
 TOFAREV_LIVE=1 npm run evaluate -- topology-schema
 ```
 
-The probe checks model access in `/models` and runs the same Pi review path as the workflow. It requires a completed source tool call and a validated review. Expected output names `zai-org/GLM-5.3-Flash` with `modelAccess`, `toolCalling`, and `structuredResult` set to `true`. A missing opt-in or failed check produces a nonzero exit and a diagnostic that excludes credentials.
+The probe checks model access in `/models` and runs the same Pi review path as the workflow with the fixed evaluation model `zai-org/GLM-5.3-Flash`. It requires a completed source tool call and a validated review. Expected output names that model with `modelAccess`, `toolCalling`, and `structuredResult` set to `true`. A missing opt-in or failed check produces a nonzero exit and a diagnostic that excludes credentials.
 
 The evaluation set covers docs, schema, compatibility, simplicity, performance, and clean changes. It also checks shared bridge ownership after an upgrade and configuration changes to user-managed bridges. Synthetic snapshots use evaluation-only review standards. Production reviews use the recorded target-base rules.
 
