@@ -6,7 +6,7 @@ All settings are validated; unknown keys are errors. The endpoint is fixed to `h
 
 | Setting | Default / maximum |
 | --- | --- |
-| `botUserId` | Numeric ID of `tofarev-bot`. Required for GitHub publication. |
+| `botUserId` | Numeric ID of `tofarev`. Required for GitHub publication. |
 | `appSlug` | `tofarev`. Used to identify legacy App status comments during migration. |
 | `model` | `zai-org/GLM-5.3-Flash`; an exact ID, or a Kimi, GLM or DeepSeek selector such as `glm 5.3` |
 | `limits.durationMs` | Digest only. 1800000 (30 minutes). |

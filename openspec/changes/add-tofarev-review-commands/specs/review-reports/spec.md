@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Branded publication
-Reports SHALL be posted using the dedicated `tofarev-bot` GitHub account, configured with a custom Nebius logo avatar. The publishing identity SHALL match the configured numeric GitHub user ID. Any formal GitHub review SHALL use the advisory `COMMENT` event.
+Reports SHALL be posted using the dedicated `tofarev` GitHub account, configured with a custom Nebius logo avatar. The publishing identity SHALL match the configured numeric GitHub user ID. Any formal GitHub review SHALL use the advisory `COMMENT` event.
 
 #### Scenario: Configured installation publishes a report
 - **WHEN** a review is ready for publication
