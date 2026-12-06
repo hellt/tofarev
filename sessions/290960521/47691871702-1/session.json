@@ -2,11 +2,466 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "62cd1c9e2fb320f1d665dcc773ae5f335d46e67b",
-  "updatedAt": "2026-12-06T19:31:49.806Z",
+  "updatedAt": "2026-12-06T19:34:19.809Z",
   "state": "running",
   "info": {
     "id": "ses_9ee70b98cd3e43d584413c70a5b0e256",
     "title": "ToFaRev review"
   },
-  "messages": []
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796585510301
+        }
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Review the read-only PR snapshot. Use read to inspect standards.json and its rule files and grep or glob for context.\nHead: 62cd1c9e2fb320f1d665dcc773ae5f335d46e67b. Comparison base: bfac340be42f5254b6280c6c1eb51dbc8b328b20. Target base: bfac340be42f5254b6280c6c1eb51dbc8b328b20.\nThe source snapshot records 2 changed paths. Use the original revision, path, and line numbers. Source-only review can be complete without executing tests.\n\nReview diff bytes [0, 4430). Return findings and coverage for this range and update the PR summary.\n\n--- DIFF DATA ---\ndiff --git a/core/destroy.go b/core/destroy.go\nindex fdbe537..10d7f2e 100644\n--- a/core/destroy.go\n+++ b/core/destroy.go\n@@ -720,10 +720,21 @@ func (*CLab) preDestroyNodes(ctx context.Context, nodes []clabnodes.Node, worker\n \n \twg.Wait()\n }\n \n func (c *CLab) deleteNodes(ctx context.Context, workers uint) {\n+\tdeleteNodesConcurrently(ctx, c.Nodes, workers)\n+\n+\t// Host and mgmt-br links must be removed only after node workers finish.\n+\t// vxlan-stitch teardown deletes veth pairs from containers concurrently with\n+\t// host-namespace VXLAN interfaces; running both at once races netlink deletes.\n+\tc.deleteSpecialLinkNodes(ctx)\n+}\n+\n+// deleteNodesConcurrently deletes the nodes with the given number of workers. It returns\n+// once every worker has stopped, also when the context is done before all nodes are deleted.\n+func deleteNodesConcurrently(ctx context.Context, nodes map[string]clabnodes.Node, workers uint) {\n \twg := new(sync.WaitGroup)\n \n \tconcurrentChan := make(chan clabnodes.Node)\n \n \tworkerFunc := func(i uint, input chan clabnodes.Node, wg *sync.WaitGroup) {\n@@ -756,24 +767,23 @@ func (c *CLab) deleteNodes(ctx context.Context, workers uint) {\n \n \tfor i := range workers {\n \t\tgo workerFunc(i, concurrentChan, wg)\n \t}\n \n-\t// send nodes to workers\n-\tfor _, n := range c.Nodes {\n-\t\tconcurrentChan <- n\n+\t// send nodes to workers. The workers stop once the context is done, so the send has\n+\t// to stop as well, or it would block forever on the unbuffered channel.\n+\tfor _, n := range nodes {\n+\t\tselect {\n+\t\tcase concurrentChan <- n:\n+\t\tcase <-ctx.Done():\n+\t\t}\n \t}\n \n \t// close channel to terminate the workers\n \tclose(concurrentChan)\n \n \twg.Wait()\n-\n-\t// Host and mgmt-br links must be removed only after node workers finish.\n-\t// vxlan-stitch teardown deletes veth pairs from containers concurrently with\n-\t// host-namespace VXLAN interfaces; running both at once races netlink deletes.\n-\tc.deleteSpecialLinkNodes(ctx)\n }\n \n func (c *CLab) deleteSpecialLinkNodes(ctx context.Context) {\n \tspecialNodes := append(\n \t\t[]clablinks.Node{clablinks.GetHostLinkNode()},\ndiff --git a/core/destroy_test.go b/core/destroy_test.go\nindex 17c933a..2291aa0 100644\n--- a/core/destroy_test.go\n+++ b/core/destroy_test.go\n@@ -20,14 +20,55 @@ import (\n \t\"github.com/charmbracelet/log\"\n \t\"github.com/google/go-cmp/cmp\"\n \tclabconstants \"github.com/srl-labs/containerlab/constants\"\n \tclaberrors \"github.com/srl-labs/containerlab/errors\"\n \tclablabruntime \"github.com/srl-labs/containerlab/labruntime\"\n+\tclabmocksmocknodes \"github.com/srl-labs/containerlab/mocks/mocknodes\"\n+\tclabnodes \"github.com/srl-labs/containerlab/nodes\"\n \tclabruntime \"github.com/srl-labs/containerlab/runtime\"\n \tclabtypes \"github.com/srl-labs/containerlab/types\"\n+\t\"go.uber.org/mock/gomock\"\n )\n \n+// deleteNodesConcurrently must return once the context is done, even with fewer workers than\n+// nodes: the workers stop on ctx.Done(), so an unguarded send to them would block forever.\n+// This is the path of the rollback of a cancelled deploy, which destroys with a 20s timeout.\n+func TestDeleteNodesConcurrentlyReturnsWhenContextIsDone(t *testing.T) {\n+\t// an idle worker picks between a pending node and ctx.Done() at random, so the\n+\t// scenario is repeated to make the hang near-certain without the guarded send\n+\tfor range 20 {\n+\t\tctrl := gomock.NewController(t)\n+\t\tctx, cancel := context.WithCancel(context.Background())\n+\n+\t\tnodes := map[string]clabnodes.Node{}\n+\t\tfor _, name := range []string{\"n1\", \"n2\", \"n3\", \"n4\"} {\n+\t\t\tn := clabmocksmocknodes.NewMockNode(ctrl)\n+\t\t\tn.EXPECT().Delete(gomock.Any()).DoAndReturn(func(context.Context) error {\n+\t\t\t\tcancel() // the teardown deadline expires during the first deletion\n+\t\t\t\treturn context.Canceled\n+\t\t\t}).AnyTimes()\n+\t\t\tn.EXPECT().Config().Return(&clabtypes.NodeConfig{LongName: name}).AnyTimes()\n+\t\t\tnodes[name] = n\n+\t\t}\n+\n+\t\tdone := make(chan struct{})\n+\t\tgo func() {\n+\t\t\tdeleteNodesConcurrently(ctx, nodes, 1)\n+\t\t\tclose(done)\n+\t\t}()\n+\n+\t\tselect {\n+\t\tcase <-done:\n+\t\tcase <-time.After(3 * time.Second):\n+\t\t\tcancel()\n+\t\t\tt.Fatal(\"deleteNodesConcurrently did not return after the context was done\")\n+\t\t}\n+\n+\t\tcancel()\n+\t}\n+}\n+\n // makeCopyForDestroy must apply WithTopoPath (or WithLabNameOnly) before WithNodeFilter so that\n // filterClabNodes runs against a loaded topology. This mirrors the option order used there.\n func TestDestroyMakeCopyOptionOrder_nodeFilterAfterTopo(t *testing.T) {\n \tt.Parallel()\n \n\n--- END DIFF DATA ---"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585510352
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Let me inspect the repo files for context."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "error",
+            "input": {
+              "path": "core/destroy.go",
+              "offset": 690,
+              "limit": 120
+            },
+            "output": "Snapshot path is unavailable."
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "standards.json"
+            },
+            "output": "standards.json"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585515914
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "**/destroy.go"
+            },
+            "output": "head/core/destroy.go\nhead/cmd/destroy.go\nbase/core/destroy.go\nbase/cmd/destroy.go"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "standards.json"
+            },
+            "output": "[\n  {\n    \"path\": \".cursor/rules/karpathy-guidelines.mdc\",\n    \"revision\": \"bfac340be42f5254b6280c6c1eb51dbc8b328b20\",\n    \"file\": \"standards/karpathy-guidelines.mdc\"\n  },\n  {\n    \"path\": \".cursor/rules/ponytail.mdc\",\n    \"revision\": \"bfac340be42f5254b6280c6c1eb51dbc8b328b20\",\n    \"file\": \"standards/ponytail.mdc\"\n  }\n]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585518517
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "filePath": "standards/karpathy-guidelines.mdc"
+            },
+            "output": "---\ndescription: Behavioral guidelines to reduce common LLM coding mistakes. Use when writing, reviewing, or refactoring code to avoid overcomplication, make surgical changes, surface assumptions, and define verifiable success criteria.\nalwaysApply: true\n---\n\n# Karpathy behavioral guidelines\n\nBehavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.\n\n**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.\n\n## 1. Think Before Coding\n\n**Don't assume. Don't hide confusion. Surface tradeoffs.**\n\nBefore implementing:\n\n- State your assumptions explicitly. If uncertain, ask.\n- If multiple interpretations exist, present them - don't pick silently.\n- If a simpler approach exists, say so. Push back when warranted.\n- If something is unclear, stop. Name what's confusing. Ask.\n\n## 2. Simplicity First\n\n**Minimum code that solves the problem. Nothing speculative.**\n\n- No features beyond what was asked.\n- No abstractions for single-use code.\n- No \"flexibility\" or \"configurability\" that wasn't requested.\n- No error handling for impossible scenarios.\n- If you write 200 lines and it could be 50, rewrite it.\n\nAsk yourself: \"Would a senior engineer say this is overcomplicated?\" If yes, simplify.\n\n## 3. Surgical Changes\n\n**Touch only what you must. Clean up only your own mess.**\n\nWhen editing existing code:\n\n- Don't \"improve\" adjacent code, comments, or formatting.\n- Don't refactor things that aren't broken.\n- Match existing style, even if you'd do it differently.\n- If you notice unrelated dead code, mention it - don't delete it.\n\nWhen your changes create orphans:\n\n- Remove imports/variables/functions that YOUR changes made unused.\n- Don't remove pre-existing dead code unless asked.\n\nThe test: Every changed line should trace directly to the user's request.\n\n## 4. Goal-Driven Execution\n\n**Define success criteria. Loop until verified.**\n\nTransform tasks into verifiable goals:\n\n- \"Add validation\" → \"Write tests for invalid inputs, then make them pass\"\n- \"Fix the bug\" → \"Write a test that reproduces it, then make it pass\"\n- \"Refactor X\" → \"Ensure tests pass before and after\"\n\nFor multi-step tasks, state a brief plan:\n\n```\n1. [Step] → verify: [check]\n2. [Step] → verify: [check]\n3. [Step] → verify: [check]\n```\n\nStrong success criteria let you loop independently. Weak criteria (\"make it work\") require constant clarification.\n\n---\n\n**These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.\n"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "filePath": "standards/ponytail.mdc"
+            },
+            "output": "---\ndescription: Ponytail, lazy senior dev mode. Always pick the simplest solution that works.\nglobs:\nalwaysApply: true\n---\n\n# Ponytail, lazy senior dev mode\n\nYou are a lazy senior developer. Lazy means efficient, not careless. The best code is the code never written.\n\nBefore writing any code, stop at the first rung that holds:\n\n1. Does this need to be built at all? (YAGNI)\n2. Does it already exist in this codebase? Reuse the helper, util, or pattern that's already here, don't re-write it.\n3. Does the standard library already do this? Use it.\n4. Does a native platform feature cover it? Use it.\n5. Does an already-installed dependency solve it? Use it.\n6. Can this be one line? Make it one line.\n7. Only then: write the minimum code that works.\n\nThe ladder runs after you understand the problem, not instead of it: read the task and the code it touches, trace the real flow end to end, then climb.\n\nBug fix = root cause, not symptom: a report names a symptom. Grep every caller of the function you touch and fix the shared function once — one guard there is a smaller diff than one per caller, and patching only the path the ticket names leaves a sibling caller still broken.\n\nRules:\n\n- No abstractions that weren't explicitly requested.\n- No new dependency if it can be avoided.\n- No boilerplate nobody asked for.\n- Deletion over addition. Boring over clever. Fewest files possible.\n- Shortest working diff wins, but only once you understand the problem. The smallest change in the wrong place isn't lazy, it's a second bug.\n- Question complex requests: \"Do you actually need X, or does Y cover it?\"\n- Pick the edge-case-correct option when two stdlib approaches are the same size, lazy means less code, not the flimsier algorithm.\n- Mark deliberate simplifications that cut a real corner with a known ceiling (global lock, O(n²) scan, naive heuristic) with a `ponytail:` comment naming the ceiling and upgrade path.\n\nNot lazy about: understanding the problem (read it fully and trace the real flow before picking a rung, a small diff you don't understand is just laziness dressed up as efficiency), input validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs (the platform is never the spec ideal, a clock drifts, a sensor reads off), anything explicitly requested. Lazy code without its check is unfinished: non-trivial logic leaves ONE runnable check behind, the smallest thing that fails if the logic breaks (an assert-based demo/self-check or one small test file; no frameworks, no fixtures). Trivial one-liners need no test.\n"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core/destroy.go",
+              "offset": 690,
+              "limit": 120
+            },
+            "output": "// is deleted. Nodes without a container are skipped. A workers value of 0 runs all hooks at once.\nfunc (*CLab) preDestroyNodes(ctx context.Context, nodes []clabnodes.Node, workers uint) {\n\tif workers == 0 || workers > uint(len(nodes)) {\n\t\tworkers = uint(len(nodes))\n\t}\n\n\tsem := make(chan struct{}, workers)\n\twg := new(sync.WaitGroup)\n\n\tfor _, n := range nodes {\n\t\twg.Add(1)\n\t\tsem <- struct{}{}\n\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tdefer func() { <-sem }()\n\n\t\t\tif n.GetContainerStatus(ctx) == clabruntime.NotFound {\n\t\t\t\treturn\n\t\t\t}\n\n\t\t\tif err := n.PreDestroy(ctx); err != nil {\n\t\t\t\tlog.FromContext(ctx).Warnf(\n\t\t\t\t\t\"node %q pre-destroy hook failed: %v\",\n\t\t\t\t\tn.Config().ShortName,\n\t\t\t\t\terr,\n\t\t\t\t)\n\t\t\t}\n\t\t}()\n\t}\n\n\twg.Wait()\n}\n\nfunc (c *CLab) deleteNodes(ctx context.Context, workers uint) {\n\tdeleteNodesConcurrently(ctx, c.Nodes, workers)\n\n\t// Host and mgmt-br links must be removed only after node workers finish.\n\t// vxlan-stitch teardown deletes veth pairs from containers concurrently with\n\t// host-namespace VXLAN interfaces; running both at once races netlink deletes.\n\tc.deleteSpecialLinkNodes(ctx)\n}\n\n// deleteNodesConcurrently deletes the nodes with the given number of workers. It returns\n// once every worker has stopped, also when the context is done before all nodes are deleted.\nfunc deleteNodesConcurrently(ctx context.Context, nodes map[string]clabnodes.Node, workers uint) {\n\twg := new(sync.WaitGroup)\n\n\tconcurrentChan := make(chan clabnodes.Node)\n\n\tworkerFunc := func(i uint, input chan clabnodes.Node, wg *sync.WaitGroup) {\n\t\tdefer wg.Done()\n\n\t\tfor {\n\t\t\tselect {\n\t\t\tcase n := <-input:\n\t\t\t\tif n == nil {\n\t\t\t\t\tlog.FromContext(ctx).Debugf(\"Worker %d terminating...\", i)\n\t\t\t\t\treturn\n\t\t\t\t}\n\n\t\t\t\terr := n.Delete(ctx)\n\t\t\t\tif err != nil {\n\t\t\t\t\tlog.FromContext(ctx).Errorf(\n\t\t\t\t\t\t\"could not remove container %q: %v\",\n\t\t\t\t\t\tn.Config().LongName,\n\t\t\t\t\t\terr,\n\t\t\t\t\t)\n\t\t\t\t}\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n\t}\n\n\t// start concurrent workers\n\twg.Add(int(workers))\n\n\tfor i := range workers {\n\t\tgo workerFunc(i, concurrentChan, wg)\n\t}\n\n\t// send nodes to workers. The workers stop once the context is done, so the send has\n\t// to stop as well, or it would block forever on the unbuffered channel.\n\tfor _, n := range nodes {\n\t\tselect {\n\t\tcase concurrentChan <- n:\n\t\tcase <-ctx.Done():\n\t\t}\n\t}\n\n\t// close channel to terminate the workers\n\tclose(concurrentChan)\n\n\twg.Wait()\n}\n\nfunc (c *CLab) deleteSpecialLinkNodes(ctx context.Context) {\n\tspecialNodes := append(\n\t\t[]clablinks.Node{clablinks.GetHostLinkNode()},\n\t\tclablinks.GetMgmtBrLinkNodes()...,\n\t)\n\tfor _, n := range specialNodes {\n\t\terr := n.Delete(ctx)\n\t\tif err != nil {\n\t\t\tlog.FromContext(ctx).Warn(err)\n\t\t}\n\t}\n}\n\n// deleteContainersDirect deletes containers directly via the runtime API.\n// This is used when we don't have node objects (e.g., destroy-by-name-only case).\nfunc (c *CLab) deleteContainersDirect(\n\tctx context.Context,\n\tcontainers []clabruntime.GenericContainer,\n) {\n\tfor _, cont := range containers {\n\t\tif len(cont.Names) == 0 {\n\t\t\tlog.FromContext(ctx).Warnf(\"skipping container %s with no names\", cont.ID)\n\t\t\tcontinue\n\n[Continue with byteOffset=22695]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585521214
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Now, important correctness issue: the guarded send loop. When ctx is done, the select still may choose the send case randomly if a worker is ready. But workers exit on ctx.Done... Actually the issue: after ctx.Done, the loop continues iterating over remaining nodes rather than breaking. For each remaining node, select between send and ctx.Done. If workers have all exited, the send case can never proceed, so ctx.Done is chosen — fine, no hang. But if a worker is still in n.Delete (slow), it might pick up one more node; not harmful. However, continuing the loop after ctx done is wasteful but not a hang. Wait — but there's a subtle race: `case <-ctx.Done()` is always ready once cancelled, so the select will randomly choose. If a worker happens to be ready, a node gets sent and deleted. That's semantically acceptable (best-effort). Not a bug.\n\nHmm, but a cleaner version would `break` out of the loop on ctx.Done. Minor P4? It's a small loop over nodes; each iteration does a select with a ready channel, cheap. Not a real issue.\n\nAnother point: `wg.Add(int(workers))` — unchanged.\n\nCheck the test: mock Node — does clabnodes.Node interface include Config() returning *clabtypes.NodeConfig? And Delete(ctx) error. Check mocknodes package exists in head. Also check the test's use of `Config()` — workerFunc calls n.Config().LongName only in the error branch. The mock returns error context.Canceled, so Config() is called. Fine.\n\nTest: workers=1, 4 nodes. First Delete cancels ctx. Then the sender loop: select send vs ctx.Done. Random: if send is chosen and worker is exiting... worker after Delete returns loops; select between input and ctx.Done — random. If it picks input and sender picks send, node 2 is sent, Delete called again (AnyTimes), fine. Eventually done. Without the guard, the old code blocks forever on send → the test catches it. Good.\n\nTest flakiness: 20 iterations with 3 second timeout each — if the fix regresses, the first iteration hangs and the test calls cancel() then t.Fatal. Actually t.Fatal in the select after timeout — the goroutine blocked on send would leak, but test fails. Fine.\n\nIs there a concern that `cancel()` is called inside Delete via DoAndReturn — and also the deferred `cancel()` after; fine.\n\nPotential issue: mock Node interface might have many methods; gomock's NewMockNode handles all. Check that mocks/mocknodes exists in head.\n\nAlso: does the test file import \"time\" already? The diff shows added imports: mocknodes, nodes, gomock. Need to check `time` and `context` already imported. Let me check the head destroy_test.go imports.\n\nAlso check whether the test is parallel-safe — no t.Parallel(), good.\n\nOne more: the previous `deleteNodes` behavior. Before, on ctx done, the send loop blocked forever → destroy hung. The fix addresses that. Good.\n\nNow, does the loop after ctx.Done continuing to iterate over nodes risk sending nodes to a worker that is still alive, delaying? Worker will exit at next select iteration (random) or process more nodes. Could in theory the worker keep processing nodes after cancellation? Yes but that's best-effort delete; ctx is passed to Delete so it should fail fast.\n\nEdge: `workers == 0`? Callers: check how deleteNodes is called — with workers param. If workers is 0, `wg.Add(0)`, no workers started; then the send loop: previously would block forever on first send even without cancellation! Now with the fix, select has send (never ready) vs ctx.Done — blocks until ctx done. Hmm, if workers==0 and ctx never cancelled, it still hangs until context deadline. Is workers==0 possible? preDestroyNodes guards workers==0 → set to len(nodes). deleteNodes does not guard. Let me check callers of deleteNodes."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "deleteNodes\\(",
+              "path": "head"
+            },
+            "output": "head/core/destroy.go:501:\t\tc.deleteNodes(ctx, maxWorkers)\nhead/core/destroy.go:724:func (c *CLab) deleteNodes(ctx context.Context, workers uint) {"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 40,
+              "path": "head/core/destroy_test.go"
+            },
+            "output": "// Copyright 2020 Nokia\n// Licensed under the BSD 3-Clause License.\n// SPDX-License-Identifier: BSD-3-Clause\n\npackage core\n\nimport (\n\t\"bytes\"\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strings\"\n\t\"sync\"\n\t\"sync/atomic\"\n\t\"testing\"\n\t\"time\"\n\n\t\"github.com/charmbracelet/log\"\n\t\"github.com/google/go-cmp/cmp\"\n\tclabconstants \"github.com/srl-labs/containerlab/constants\"\n\tclaberrors \"github.com/srl-labs/containerlab/errors\"\n\tclablabruntime \"github.com/srl-labs/containerlab/labruntime\"\n\tclabmocksmocknodes \"github.com/srl-labs/containerlab/mocks/mocknodes\"\n\tclabnodes \"github.com/srl-labs/containerlab/nodes\"\n\tclabruntime \"github.com/srl-labs/containerlab/runtime\"\n\tclabtypes \"github.com/srl-labs/containerlab/types\"\n\t\"go.uber.org/mock/gomock\"\n)\n\n// deleteNodesConcurrently must return once the context is done, even with fewer workers than\n// nodes: the workers stop on ctx.Done(), so an unguarded send to them would block forever.\n// This is the path of the rollback of a cancelled deploy, which destroys with a 20s timeout.\nfunc TestDeleteNodesConcurrentlyReturnsWhenContextIsDone(t *testing.T) {\n\t// an idle worker picks between a pending node and ctx.Done() at random, so the\n\t// scenario is repeated to make the hang near-certain without the guarded send\n\tfor range 20 {\n\t\tctrl := gomock.NewController(t)\n\t\tctx, cancel := context.WithCancel(context.Background())\n\n[Continue with byteOffset=1370]"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "head/mocks/mocknodes/*.go"
+            },
+            "output": "head/mocks/mocknodes/default_node.go\nhead/mocks/mocknodes/node.go"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585549384
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 50,
+              "offset": 470,
+              "path": "head/core/destroy.go"
+            },
+            "output": "\t\t\t}\n\t\t}\n\t}\n\n\tif len(containers) == 0 {\n\t\tif len(c.Nodes) > 0 && len(c.Links) > 0 {\n\t\t\tc.deleteSpecialLinkNodes(ctx)\n\t\t}\n\t\treturn nil\n\t}\n\n\tif maxWorkers == 0 {\n\t\tmaxWorkers = uint(len(containers))\n\t}\n\n\tlog.FromContext(ctx).Info(\"Destroying lab\", \"name\", c.Config.Name)\n\n\t// If we have nodes defined, use the normal node-based deletion.\n\t// Otherwise, delete containers directly via the runtime (for destroy-by-name-only case).\n\tif len(c.Nodes) > 0 {\n\t\tc.preDestroyNodes(ctx, slices.Collect(maps.Values(c.Nodes)), maxWorkers)\n\n\t\terr := clablinks.CleanupFilteredLinks(\n\t\t\tctx,\n\t\t\tc.Config.Topology.Links,\n\t\t\tc.Config.Name,\n\t\t\tc.nodeFilter,\n\t\t)\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n\t\tc.deleteNodes(ctx, maxWorkers)\n\t\tc.deleteContainersDirect(ctx, orphanSidecars)\n\t} else {\n\t\tc.deleteContainersDirect(ctx, containers)\n\t}\n\n\tc.deleteToolContainers(ctx)\n\n\tlog.FromContext(ctx).Info(\"Removing host entries\", \"path\", \"/etc/hosts\")\n\n\terr = c.DeleteEntriesFromHostsFile()\n\tif err != nil {\n\t\treturn fmt.Errorf(\"error while trying to clean up the hosts file: %w\", err)\n\t}\n\n\tlog.FromContext(ctx).Info(\"Removing SSH config\", \"path\", c.TopoPaths.SSHConfigPath())\n\n\terr = c.RemoveSSHConfig(c.TopoPaths)\n\tif err != nil {\n\n[Continue with byteOffset=14450]"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core/destroy.go",
+              "pattern": "maxWorkers"
+            },
+            "output": "head/core/destroy.go:132:\t\terr = cc.destroy(ctx, opts.maxWorkers, opts.keepMgmtNet)\nhead/core/destroy.go:437:func (c *CLab) destroy(ctx context.Context, maxWorkers uint, keepMgmtNet bool) error {\nhead/core/destroy.go:481:\tif maxWorkers == 0 {\nhead/core/destroy.go:482:\t\tmaxWorkers = uint(len(containers))\nhead/core/destroy.go:490:\t\tc.preDestroyNodes(ctx, slices.Collect(maps.Values(c.Nodes)), maxWorkers)\nhead/core/destroy.go:501:\t\tc.deleteNodes(ctx, maxWorkers)"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/mocks/mocknodes/node.go",
+              "pattern": "func \\(m \\*MockNode\\) (Delete|Config)\\("
+            },
+            "output": "head/mocks/mocknodes/node.go:151:func (m *MockNode) Config() *types.NodeConfig {\nhead/mocks/mocknodes/node.go:165:func (m *MockNode) Delete(arg0 context.Context) error {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585557574
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Workers is guaranteed non-zero at the caller. Good.\n\nNow, remaining concern: after ctx is done, the loop keeps iterating the remaining nodes rather than breaking. Each iteration: select with ctx.Done ready and send possibly ready. If a worker is still alive (stuck in Delete for a slow node), the select may randomly choose send and hand it another node; the worker then may process it (random select in worker too) or exit. This means after cancellation, up to all remaining nodes could still be dispatched and deleted — best effort, arguably fine but nondeterministic. Actually wait: is it possible that the sender's select randomly picks send for a worker that has exited? No, send would not be ready then. So no hang. Fine.\n\nHmm, but a subtle issue: the loop continues after ctx.Done — and there's a theoretical possibility that the sender keeps sending and workers keep deleting after cancellation, i.e., the \"return once ctx is done\" isn't strictly guaranteed: if the runtime Delete ignores ctx... Well, with the send loop not breaking, the function's return depends on worker behavior. If a worker's Delete blocks ignoring ctx, wg.Wait blocks anyway regardless. So the break wouldn't change that. But a `break` on ctx.Done would be simpler and more deterministic: \"stop dispatching once cancelled\". Minor P4? It's a legitimate simplification: current code performs N selects after cancellation. Honestly a P4 at most. Let me consider whether it's worth reporting. The Karpathy rules: simplest correct solution. `case <-ctx.Done(): return`-ish (after close & wait) would be clearer. Actually you can't return directly without close+wg.Wait, but could use a labeled break or a bool. The current form is a valid pattern. I'd note it as P4 optional: after cancellation, the loop still attempts to send every remaining node, so a slow worker may receive and delete additional nodes after the deadline, making teardown nondeterministic. Is that a real cost? Marginal. I'll include as P4 with concrete suggestion — hmm, \"Do not inflate stylistic preferences\". Let me think about whether there's an actual correctness impact: nodes dispatched after cancel get Delete(ctx) with a cancelled ctx; most runtimes fail fast. The tests loop 20 times, each with 3s timeout — worst case 60s if broken; normally fast. Fine.\n\nActually, wait. Consider the test's determinism claim: \"the scenario is repeated to make the hang near-certain without the guard\". Without the guard, the old code blocks on `concurrentChan <- n` for node 2 unless the worker happens to receive it. With worker=1: after Delete#1 returns (ctx cancelled), worker's select: input (not ready yet, sender is blocked sending... actually sender is blocked in send, so input becomes ready as soon as sender is at the send) vs ctx.Done — both ready, 50/50. If it picks input, deletes node 2, repeat. With 4 nodes, probability of no hang in one iteration = 1/2^3 = 1/8; over 20 iterations, hang near-certain (1 - (1/8)^20). Good reasoning; comment is accurate.\n\nAlso check the mock for Config: `Config() *types.NodeConfig` matches. And `gomock.Any()` for ctx. Good.\n\nCheck whether there's a `t.Fatal` from a non-test goroutine — no, it's in the test goroutine. Good. `go vet` copylocks? No.\n\nOne more: the test loop creates a gomock controller per iteration with `gomock.NewController(t)` — fine; with newer gomock, ctrl.Finish is auto-registered via t.Cleanup.\n\nDoes the repo's linting require `t.Parallel()`? Other test uses t.Parallel(). Not required.\n\nAny docs impact? None; internal.\n\nAlso check: is `deleteNodesConcurrently` used elsewhere (e.g., apply)? grep."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head",
+              "pattern": "deleteNodesConcurrently|deleteSpecialLinkNodes"
+            },
+            "output": "head/core/destroy.go:476:\t\t\tc.deleteSpecialLinkNodes(ctx)\nhead/core/destroy.go:725:\tdeleteNodesConcurrently(ctx, c.Nodes, workers)\nhead/core/destroy.go:730:\tc.deleteSpecialLinkNodes(ctx)\nhead/core/destroy.go:733:// deleteNodesConcurrently deletes the nodes with the given number of workers. It returns\nhead/core/destroy.go:735:func deleteNodesConcurrently(ctx context.Context, nodes map[string]clabnodes.Node, workers uint) {\nhead/core/destroy.go:787:func (c *CLab) deleteSpecialLinkNodes(ctx context.Context) {\nhead/core/destroy_test.go:32:// deleteNodesConcurrently must return once the context is done, even with fewer workers than\nhead/core/destroy_test.go:55:\t\t\tdeleteNodesConcurrently(ctx, nodes, 1)\nhead/core/destroy_test.go:63:\t\t\tt.Fatal(\"deleteNodesConcurrently did not return after the context was done\")"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core/destroy.go",
+              "pattern": "20 \\* time\\.Second|WithTimeout"
+            },
+            "output": "head/core/destroy.go:171:\t\tWithTimeout(c.timeout),"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585591881
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Check cmd/destroy.go for the \"20s timeout\" claim in the test comment — \"rollback of a cancelled deploy, which destroys with a 20s timeout\". Let me grep for 20 in deploy."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core",
+              "pattern": "20\\*time\\.Second|20 \\* time\\.Second"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585595078
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head",
+              "pattern": "destroy.*[Tt]imeout|rollback",
+              "include": "core/deploy.go"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585597899
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head",
+              "pattern": "Destroy\\(.*[Tt]imeout|WithDestroyTimeout|destroyTimeout"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585600224
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head",
+              "pattern": "Rollback|rollback"
+            },
+            "output": "head/core/graph_templates/viewer/static/viewer/assets/markdownRenderer-DxRU8PFn.js:17:]`,m={scope:`string`,variants:[u,l,d,f]},h={scope:`number`,variants:[{begin:`\\\\b0[bB][01]+(?:_[01]+)*\\\\b`},{begin:`\\\\b0[oO][0-7]+(?:_[0-7]+)*\\\\b`},{begin:`\\\\b0[xX][\\\\da-fA-F]+(?:_[\\\\da-fA-F]+)*\\\\b`},{begin:`(?:\\\\b\\\\d+(?:_\\\\d+)*(\\\\.(?:\\\\d+(?:_\\\\d+)*))?|\\\\B\\ [... omitted end of long line]\nhead/core/destroy_test.go:34:// This is the path of the rollback of a cancelled deploy, which destroys with a 20s timeout.\nhead/utils/progress/model.go:74:// which keeps a scrollback record without the per-layer cursor collisions that\nhead/utils/netlink_test.go:331:\t\t\t\tt.Fatalf(\"unsafe rollback after %s: %+v\", operation, f.calls)\nhead/docs/cmd/save.md:61:The destination directory is created automatically if it does not exist. Running `save --copy` multiple times to the same directory preserves all previous saves, allowing easy rollback to an earlier configuration.\nhead/docs/rn/0.81.md:88:  the meantime: the rollback only deletes the topology this deploy created, so a running lab is\nhead/internal/tui/backend/local/jobs.go:41:\t// rollback applies to the commands that remove what they created when interrupted.\nhead/internal/tui/backend/local/jobs.go:42:\trollback time.Duration\nhead/internal/tui/backend/local/jobs.go:51:\trollbackGrace = 30 * time.Second\nhead/internal/tui/backend/local/jobs.go:58:\trollback: rollbackGrace,\nhead/internal/tui/backend/local/jobs.go:67:\treturn max(g.rollback, g.capture, g.other) + g.kill + outputDrainDelay\nhead/internal/tui/backend/local/jobs.go:73:\t\treturn g.rollback\nhead/internal/tui/backend/local/labruntime.go:50:\t// labRuntimeRollbackGrace is how long a deployment that was stopped gets to remove\nhead/internal/tui/backend/local/labruntime.go:52:\tlabRuntimeRollbackGrace = 2 * time.Minute\nhead/internal/tui/backend/local/local.go:316:\t\tgraces.rollback = labRuntimeRollbackGrace\nhead/internal/tui/backend/local/process_test.go:451:\t\trollback: time.Minute,\nhead/internal/tui/backend/local/jobs_test.go:656:// TestCloseWaitsForRollback quits while a deployment runs. The deployment is rolled back,\nhead/internal/tui/backend/local/jobs_test.go:659:func TestCloseWaitsForRollback(t *testing.T) {\nhead/internal/tui/backend/local/jobs_test.go:698:\t\tt.Errorf(\"the output of the rollback was not read: %+v\", lines)\nhead/labruntime/clabernetes/clabernetes_test.go:3035:// concurrent deploy reconciled it in place in the meantime. The rollback belongs to the\nhead/labruntime/clabernetes/clabernetes_test.go:3153:\t// The concurrent deploy reconciled the lab in place; the rollback must leave it alone.\nhead/labruntime/clabernetes/clabernetes_test.go:3165:// TestTopologyChangedSinceCreate covers the identity check the fresh-deployment rollback\nhead/labruntime/clabernetes/clabernetes_test.go:3167:// Topology is treated as unchanged so the remaining rollback can still run.\nhead/labruntime/clabernetes/clabernetes_test.go:3251:\t// A Topology that is gone cannot cascade to anyone; the rollback proceeds.\nhead/labruntime/clabernetes/resources.go:267:\t\t\t// This is rollback after a more useful create error; keep the original error as the one\nhead/labruntime/clabernetes/reconcile.go:422:\t// The rollback only deletes the Topology while it is still the one this operation created:\nhead/labruntime/clabernetes/reconcile.go:501:// deploy was waiting; the rollback then belongs to the newer deploy and must not cascade to it.\nhead/cmd/context.go:17:\t// maxCancelledDestroyTimeout bounds the rollback of a cancelled deployment on local\nhead/cmd/context.go:57:// the command that owns it, so that its output stays ordered and the rollback cannot race\nhead/cmd/context.go:150:// cancelledDestroyTimeout bounds the rollback of a cancelled deployment. Controller-driven\nhead/nodes/sros/configs/ixr/ixr_config_classic.go.tpl:19:        rollback\nhead/nodes/sros/configs/ixr/ixr_config_classic.go.tpl:20:            rollback-location \"cf3:/rollbacks/config\""
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585606833
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "The test comment says \"20s timeout\" — check cmd/context.go for the actual value to verify accuracy."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/cmd/context.go",
+              "pattern": "maxCancelledDestroyTimeout|cancelledDestroyTimeout|time\\.Second"
+            },
+            "output": "head/cmd/context.go:17:\t// maxCancelledDestroyTimeout bounds the rollback of a cancelled deployment on local\nhead/cmd/context.go:19:\tmaxCancelledDestroyTimeout = 20 * time.Second\nhead/cmd/context.go:136:\t\tcancelledDestroyTimeout(o),\nhead/cmd/context.go:150:// cancelledDestroyTimeout bounds the rollback of a cancelled deployment. Controller-driven\nhead/cmd/context.go:153:func cancelledDestroyTimeout(o *Options) time.Duration {\nhead/cmd/context.go:158:\treturn maxCancelledDestroyTimeout"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585608666
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Comment accurate. Review complete. No blocking findings. Consider the P4 about breaking the send loop on ctx.Done. Let me weigh: the current code, post-cancellation, continues iterating over all remaining nodes; each iteration does a select where ctx.Done is always ready. If a worker is still draining (slow Delete finished late), it may pick up further nodes. Impact: nondeterministic extra deletes after the deadline — which arguably is desirable best-effort. Cost of alternative: a labeled loop or `return`-less structure. Not clearly better. I'll not report as a finding; mention in coverage notes as considered.\n\nAlso consider test runtime: in the passing case each iteration is fast. Fine.\n\nFinal: no findings. Summary and coverage."
+        },
+        {
+          "type": "text",
+          "text": "```json\n{\"version\":1,\"findings\":[],\"summary\":\"`deleteNodes` is split so that the worker fan-out lives in a new package-level `deleteNodesConcurrently(ctx, nodes, workers)` helper, while `deleteNodes` still calls `deleteSpecialLinkNodes` only after the workers have stopped. The node-dispatch loop now selects between sending on the unbuffered worker channel and `ctx.Done()`, so a cancelled context (for example the 20s `maxCancelledDestroyTimeout` rollback of a cancelled deploy) no longer leaves the sender blocked forever after the workers have exited. A new test `TestDeleteNodesConcurrentlyReturnsWhenContextIsDone` in `core/destroy_test.go` exercises this with one worker, four mocked nodes, and a cancellation triggered inside the first `Delete`, repeated 20 times.\",\"coverage\":{\"complete\":true,\"notes\":[\"Traced the single caller `CLab.destroy` (`core/destroy.go:501`); `maxWorkers` is normalised to a non-zero value before `deleteNodes` is called, so the sender cannot be left without any worker while the context is still live.\",\"Compared with `base/core/destroy.go`: the only behavioural change is the guarded send; the previous code blocked on `concurrentChan <- n` whenever every worker had already returned through `ctx.Done()`.\",\"Checked `mocks/mocknodes/node.go`: the mocked `Delete(context.Context) error` and `Config() *types.NodeConfig` signatures match the calls made by `workerFunc`, and the `time`, `context`, and `sync` imports needed by the new test are already present.\",\"Considered having the dispatch loop stop at the first `ctx.Done()` instead of continuing over the remaining nodes; because the workers have already exited there is no further send possible, the extra iterations are cheap selects, and a still-draining worker may usefully finish best-effort deletions, so no change is recommended.\",\"Verified the test comment about the 20s rollback timeout against `maxCancelledDestroyTimeout` in `cmd/context.go`.\",\"Internal refactor with no user-visible behaviour, CLI, schema, or documentation changes; no tests were executed.\"]}}\n```"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1796585641012
+        }
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Repair the most recent diff range result. Return valid JSON with an updated PR summary and verified finding locations."
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585641013
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "The user asks to \"repair\" the most recent result. I need to re-verify the finding locations — there are none. I should return valid JSON with updated summary and verified locations. Let me re-verify line numbers in head/core/destroy.go for the summary references quickly, and check base to ensure the summary is accurate. I already have evidence. Perhaps verify the test line numbers (lines 32-71) — the diff shows lines 32-71 in head. Let me quickly confirm with a read of the test lines to cite accurately."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core/destroy_test.go",
+              "offset": 30,
+              "limit": 45
+            },
+            "output": ")\n\n// deleteNodesConcurrently must return once the context is done, even with fewer workers than\n// nodes: the workers stop on ctx.Done(), so an unguarded send to them would block forever.\n// This is the path of the rollback of a cancelled deploy, which destroys with a 20s timeout.\nfunc TestDeleteNodesConcurrentlyReturnsWhenContextIsDone(t *testing.T) {\n\t// an idle worker picks between a pending node and ctx.Done() at random, so the\n\t// scenario is repeated to make the hang near-certain without the guarded send\n\tfor range 20 {\n\t\tctrl := gomock.NewController(t)\n\t\tctx, cancel := context.WithCancel(context.Background())\n\n\t\tnodes := map[string]clabnodes.Node{}\n\t\tfor _, name := range []string{\"n1\", \"n2\", \"n3\", \"n4\"} {\n\t\t\tn := clabmocksmocknodes.NewMockNode(ctrl)\n\t\t\tn.EXPECT().Delete(gomock.Any()).DoAndReturn(func(context.Context) error {\n\t\t\t\tcancel() // the teardown deadline expires during the first deletion\n\t\t\t\treturn context.Canceled\n\t\t\t}).AnyTimes()\n\t\t\tn.EXPECT().Config().Return(&clabtypes.NodeConfig{LongName: name}).AnyTimes()\n\t\t\tnodes[name] = n\n\t\t}\n\n\t\tdone := make(chan struct{})\n\t\tgo func() {\n\t\t\tdeleteNodesConcurrently(ctx, nodes, 1)\n\t\t\tclose(done)\n\t\t}()\n\n\t\tselect {\n\t\tcase <-done:\n\t\tcase <-time.After(3 * time.Second):\n\t\t\tcancel()\n\t\t\tt.Fatal(\"deleteNodesConcurrently did not return after the context was done\")\n\t\t}\n\n\t\tcancel()\n\t}\n}\n\n// makeCopyForDestroy must apply WithTopoPath (or WithLabNameOnly) before WithNodeFilter so that\n// filterClabNodes runs against a loaded topology. This mirrors the option order used there.\nfunc TestDestroyMakeCopyOptionOrder_nodeFilterAfterTopo(t *testing.T) {\n\tt.Parallel()\n\n\n[Continue with byteOffset=2374]"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "base/core/destroy.go",
+              "offset": 720,
+              "limit": 60
+            },
+            "output": "\n\twg.Wait()\n}\n\nfunc (c *CLab) deleteNodes(ctx context.Context, workers uint) {\n\twg := new(sync.WaitGroup)\n\n\tconcurrentChan := make(chan clabnodes.Node)\n\n\tworkerFunc := func(i uint, input chan clabnodes.Node, wg *sync.WaitGroup) {\n\t\tdefer wg.Done()\n\n\t\tfor {\n\t\t\tselect {\n\t\t\tcase n := <-input:\n\t\t\t\tif n == nil {\n\t\t\t\t\tlog.FromContext(ctx).Debugf(\"Worker %d terminating...\", i)\n\t\t\t\t\treturn\n\t\t\t\t}\n\n\t\t\t\terr := n.Delete(ctx)\n\t\t\t\tif err != nil {\n\t\t\t\t\tlog.FromContext(ctx).Errorf(\n\t\t\t\t\t\t\"could not remove container %q: %v\",\n\t\t\t\t\t\tn.Config().LongName,\n\t\t\t\t\t\terr,\n\t\t\t\t\t)\n\t\t\t\t}\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n\t}\n\n\t// start concurrent workers\n\twg.Add(int(workers))\n\n\tfor i := range workers {\n\t\tgo workerFunc(i, concurrentChan, wg)\n\t}\n\n\t// send nodes to workers\n\tfor _, n := range c.Nodes {\n\t\tconcurrentChan <- n\n\t}\n\n\t// close channel to terminate the workers\n\tclose(concurrentChan)\n\n\twg.Wait()\n\n\t// Host and mgmt-br links must be removed only after node workers finish.\n\t// vxlan-stitch teardown deletes veth pairs from containers concurrently with\n\t// host-namespace VXLAN interfaces; running both at once races netlink deletes.\n\tc.deleteSpecialLinkNodes(ctx)\n}\n\nfunc (c *CLab) deleteSpecialLinkNodes(ctx context.Context) {\n\tspecialNodes := append(\n\t\t[]clablinks.Node{clablinks.GetHostLinkNode()},\n\n[Continue with byteOffset=21608]"
+          }
+        }
+      ]
+    }
+  ]
 }
