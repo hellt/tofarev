@@ -3,9 +3,12 @@
 
 Reviewed [aaaaaaaaaaaa](https://github.com/srl-labs/containerlab/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) · [Workflow run](https://github.com/srl-labs/containerlab/actions/runs/1)
 
-### TL;DR
+<details>
+<summary>TL;DR</summary>
 
 This example PR consolidates runtime lookups during lab setup. It adds coverage for topologies with more than one node.
+
+</details>
 
 No actionable findings were found within the reviewed scope.
 

@@ -4,7 +4,7 @@ The shared preview shows the PR TL;DR, finding table, collapsed details, and ses
 
 ## Conversation report
 
-ToFaRev updates the request's original GitHub conversation comment. A short prose TL;DR explains what changed, including when the review finds no issues. The same comment carries every finding that fits the report budget, with links to lines in the recorded source.
+ToFaRev updates the request's original GitHub conversation comment. A collapsed TL;DR explains what changed, including when the review finds no issues. The same comment carries every finding that fits the report budget, with links to lines in the recorded source.
 
 Run `npm run preview` or `npm run preview -- partial`. To save clean Markdown without npm's log preamble:
 

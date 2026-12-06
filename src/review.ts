@@ -91,14 +91,18 @@ The source snapshot records ${manifest.changed.length} changed paths. Use the or
         return;
       }
       let checked;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let repairReason = 'The response did not match the required result schema.';
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (proxy.failure || run.stop === 'aborted') throw new Error('Model request failed.');
         try {
           const parsed = parseReviewResult(run.text);
           checked = validateLocations(parsed, manifest);
           if (parsed.findings.length === checked.findings.length) break;
-        } catch { /* Give Pi one repair in its current session. */ }
-        if (!attempt) run = await worker!.prompt('Repair the most recent diff range result. Return valid JSON with an updated PR summary and verified finding locations.');
+          repairReason = 'One or more finding locations could not be verified against the source snapshot.';
+        } catch (error) {
+          repairReason = error instanceof Error ? error.message.slice(0, 2000) : 'The response was not valid JSON.';
+        }
+        if (attempt < 2) run = await worker!.prompt(`Repair the most recent diff range result. The previous response failed validation:\n${repairReason}\nReturn valid JSON with an updated PR summary and verified finding locations. Follow every schema limit.`);
       }
       if (!checked) {
         batchFailed = true;

@@ -60,7 +60,7 @@ test('offline end-to-end: admission, immutable snapshot, Pi/model, validation, t
     assert.deepEqual(trusted.manifest?.files.map(file => file.path), ['new.go']);
     assert.equal((await publish(trusted, out, publisher, api)).state, 'partial');
     assert.match(comment.body, /Newer commits/); assert.match(comment.body, /<details>/); assert.match(comment.body, /Powered by/);
-    assert.match(comment.body, /### TL;DR/);
+    assert.match(comment.body, /<summary>TL;DR<\/summary>/);
     assert.ok(comment.body.includes(REVIEW_SUMMARY));
     assert.ok(comment.body.indexOf(REVIEW_SUMMARY) < comment.body.indexOf('| Finding |'));
     assert.ok(comment.body.includes('Fixture finding'));

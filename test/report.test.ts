@@ -36,10 +36,10 @@ test('table and details match, sort P0 to P4, and always include footer', () => 
   const summary = 'The PR stages runtime queries before deploying nodes. It adds a regression test for duplicate queries.';
   const result = ResultSchema.parse({ version: 1, findings, summary, coverage: { complete: true, notes: [] } });
   const { body } = renderReport(r, result, manifest);
-  assert.match(body, /### TL;DR/);
+  assert.match(body, /<summary>TL;DR<\/summary>/);
   assert.ok(body.includes(summary) && body.indexOf(summary) < body.indexOf('| Finding |'));
   assert.ok(body.indexOf('| **P0') < body.indexOf('| **P1'));
-  assert.equal((body.match(/<details>/g) ?? []).length, 6);
+  assert.equal((body.match(/<details>/g) ?? []).length, 7);
   assert.equal((body.match(/<summary>P\d - Repeated/g) ?? []).length, 5);
   assert.ok(!body.includes('<details open'));
   assert.ok(body.indexOf('| **P4') < body.indexOf('## Detailed findings:'));
@@ -54,6 +54,14 @@ test('table and details match, sort P0 to P4, and always include footer', () => 
   for (const variant of [renderReport(r, null, manifest), renderReport(r, result, { ...manifest, incomplete: true }),
     renderReport(r, result, manifest, { currentHead: 'e'.repeat(40) })]) assert.ok(variant.body.endsWith(FOOTER));
 });
+test('long PR summaries stay complete inside a collapsed block', () => {
+  const summary = 'The PR explains its supported scope and complete behavior. '.repeat(80).trim();
+  const result = ResultSchema.parse({ version: 1, findings: [], summary, coverage: { complete: true, notes: [] } });
+  const { body } = renderReport(r, result, manifest);
+  assert.ok(body.includes(`<details>\n<summary>TL;DR</summary>\n\n${summary}\n\n</details>`));
+  assert.ok(!body.includes('<details open'));
+});
+
 test('a session export link preserves collapsed finding details and file links', () => {
   const result = ResultSchema.parse({ version: 1, findings: [finding], coverage: { complete: true, notes: [] } });
   const shared = renderReport(r, result, manifest, { sessionUrl: 'https://opncd.ai/share/test1234', sharingEnabled: true });
@@ -91,11 +99,11 @@ test('hostile fields stay literal, reserved Mermaid words are rejected and metad
   const hostile = '<script> @hellt | ```mermaid [evil](https://evil.example)';
   const result = ResultSchema.parse({ version: 1, summary: hostile, findings: [{ ...finding, title: hostile, problem: hostile, suggestion: hostile }], coverage: { complete: true, notes: [] } });
   const normal = renderReport(r, result, manifest).body;
-  const intro = normal.slice(normal.indexOf('### TL;DR'), normal.indexOf('| Finding |'));
+  const intro = normal.slice(normal.indexOf('<summary>TL;DR</summary>'), normal.indexOf('| Finding |'));
   assert.match(intro, /&#60;script&#62;.*&#64;hellt/);
   assert.doesNotMatch(intro, /<script>|@hellt|\]\(https:\/\/evil/);
   assert.match(normal, /&#60;script&#62;/); assert.match(normal, /&#64;hellt/); assert.match(normal, /&#96;&#96;&#96;/);
-  assert.ok(!normal.includes('](https://evil')); assert.equal((normal.match(/<details>/g) ?? []).length, 2);
+  assert.ok(!normal.includes('](https://evil')); assert.equal((normal.match(/<details>/g) ?? []).length, 3);
   assert.equal(diagram('flowchart TD\nend["End"]\nA["A"]\nA --> end'), null);
   const limited = renderReport(r, { ...result, summary: '&'.repeat(600) }, manifest, { maxBytes: 4000, notes: Array.from({ length: 10 }, (_, i) => `${i}${'&'.repeat(2000)}`) });
   assert.ok(Buffer.byteLength(limited.body) <= 4000); assert.ok(limited.body.endsWith(FOOTER)); assert.match(limited.body, /additional coverage limitations/);

@@ -87,7 +87,6 @@ export function renderReport(request: Request, result: Result | null, manifest: 
   const checked = result && manifest ? formatInlineCode(validateLocations(ResultSchema.parse(result), manifest)) : null;
   const summary = checked?.summary;
   let renderedSummary = summary ? prose(summary) : '';
-  if (summary && Buffer.byteLength(renderedSummary) > 1600) renderedSummary = prose(summary.slice(0, 200).trimEnd()) + '…';
   const notes = [...new Set([...(options.notes ?? []), ...(checked?.coverage.notes ?? []), ...(manifest?.notes ?? [])])];
   let findings = [...(checked?.findings ?? [])].sort((a, b) => a.priority.localeCompare(b.priority) || a.location.path.localeCompare(b.location.path) || a.location.start - b.location.start);
   const total = findings.length;
@@ -107,7 +106,7 @@ export function renderReport(request: Request, result: Result | null, manifest: 
     if (r.state === 'partial') body += '**Partial review. The findings below do not cover all changes.**\n\n';
     if (r.state === 'failed') body += '**Review could not be completed. This is not a clean review.**\n\n';
     if (options.modelError) body += `${prose(options.modelError)}\n\n`;
-    if (renderedSummary) body += `### TL;DR\n\n${renderedSummary}\n\n`;
+    if (renderedSummary) body += `<details>\n<summary>TL;DR</summary>\n\n${renderedSummary}\n\n</details>\n\n`;
     if (omitted) body += `**${omitted} findings omitted to fit the comment size limit.**\n\n`;
     if (findings.length) {
       body += '| Finding | Location |\n| --- | --- |\n';
