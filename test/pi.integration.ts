@@ -64,7 +64,7 @@ test('pinned Pi delivers system policy, exposes only read tools, and ignores hos
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('malformed results get exactly one repair and invalid locations produce partial coverage', { timeout: 60_000 }, async () => {
+test('malformed results get bounded repairs and invalid locations produce partial coverage', { timeout: 60_000 }, async () => {
   const { evaluationSource, cases } = await import('../src/evaluation.js');
   const dir = await evaluationSource(cases[cases.length - 1]!);
   try {
@@ -74,13 +74,13 @@ test('malformed results get exactly one repair and invalid locations produce par
       if (calls === 2) assert.ok(JSON.parse(String(init!.body)).messages.some((m: any) => m.role === 'assistant' && JSON.stringify(m.content).includes('not JSON')));
       return sse({ role: 'assistant', content: 'not JSON' });
     }) as typeof fetch });
-    assert.equal(calls, 2); assert.equal(broken.failed, true); assert.equal(broken.result, null);
+    assert.equal(calls, 3); assert.equal(broken.failed, true); assert.equal(broken.result, null);
     calls = 0;
     const repaired = await review(dir, config({ limits: { durationMs: 20_000 } }), { key: 'fake', catalog, transport: (async () => {
       calls++; return reply([{ priority: 'P2', title: 'bad location',
         location: { revision: 'head', path: 'missing.go', start: 1, end: 1 }, problem: 'problem', trigger: 'trigger', impact: 'impact', suggestion: 'fix' }]);
     }) as typeof fetch });
-    assert.equal(calls, 2); assert.equal(repaired.result?.findings.length, 0); assert.equal(repaired.result?.coverage.complete, false);
+    assert.equal(calls, 3); assert.equal(repaired.result?.findings.length, 0); assert.equal(repaired.result?.coverage.complete, false);
     calls = 0;
     const finding = { priority: 'P4', title: 'Fixture finding',
       location: { revision: 'head', path: 'core/add.go', start: 1, end: 1 },
@@ -93,6 +93,24 @@ test('malformed results get exactly one repair and invalid locations produce par
     assert.equal(calls, 1);
     assert.equal(missingSummary.result?.coverage.complete, false);
     assert.ok(missingSummary.result?.coverage.notes.some(note => note.includes('omitted the PR summary')));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('long summaries are accepted without a repair', { timeout: 60_000 }, async () => {
+  const { evaluationSource, cases } = await import('../src/evaluation.js');
+  const dir = await evaluationSource(cases.at(-1)!);
+  const summary = 'The PR changes teardown cancellation handling. '.repeat(30).trim();
+  let calls = 0;
+  try {
+    const out = await review(dir, config(), { key: 'fake', catalog, transport: async () => {
+      calls++;
+      const result = { version: 1, findings: [], summary, coverage: { complete: true, notes: [] } };
+      return sse({ role: 'assistant', content: `\`\`\`json\n${JSON.stringify(result)}\n\`\`\`` });
+    } });
+    assert.equal(calls, 1);
+    assert.equal(out.failed, false, JSON.stringify(out));
+    assert.equal(out.result?.summary, summary);
+    assert.equal(out.result?.coverage.complete, true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

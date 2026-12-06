@@ -3,9 +3,12 @@
 
 Reviewed [aaaaaaaaaaaa](https://github.com/srl-labs/containerlab/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) · [Session log](https://hellt.github.io/tofarev/sessions/290960521/1-1/) · [Workflow run](https://github.com/srl-labs/containerlab/actions/runs/1)
 
-### TL;DR
+<details>
+<summary>TL;DR</summary>
 
 This example PR consolidates runtime lookups during lab setup. It adds coverage for topologies with more than one node.
+
+</details>
 
 | Finding | Location |
 | --- | --- |

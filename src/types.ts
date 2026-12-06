@@ -32,7 +32,7 @@ export const FindingSchema = z.strictObject({
 export type Finding = z.infer<typeof FindingSchema>;
 export const ResultSchema = z.strictObject({
   version: z.literal(1), findings: z.array(FindingSchema).max(100),
-  summary: z.string().trim().min(1).max(600).optional().describe('Two or three short sentences describing the PR changes reviewed so far.'),
+  summary: z.string().trim().min(1).optional().describe('Two or three short sentences describing the PR changes reviewed so far.'),
   coverage: z.strictObject({ complete: z.boolean(), notes: z.array(z.string().max(2000)).max(100) }),
 });
 export type Result = z.infer<typeof ResultSchema>;
