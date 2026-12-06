@@ -2,7 +2,7 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "0a41cdd965d9f8208a77fa39f4af511d54cb1138",
-  "updatedAt": "2026-12-06T20:28:09.334Z",
+  "updatedAt": "2026-12-06T20:30:39.336Z",
   "state": "running",
   "info": {
     "id": "ses_985bf948f4b34b9c932ebf78091d7bed",
@@ -490,6 +490,250 @@
               "path": "head/types/topo_paths.go"
             },
             "output": "package types\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strings\"\n\t\"time\"\n\n\tclabconstants \"github.com/srl-labs/containerlab/constants\"\n\tclabutils \"github.com/srl-labs/containerlab/utils\"\n)\n\nconst (\n\tansibleInventoryFileName      = \"ansible-inventory.yml\"\n\tnornirSimpleInventoryFileName = \"nornir-simple-inventory.yml\"\n\ttopologyExportDatFileName     = \"topology-data.json\"\n\tstateFileName                 = \".state.clab.yaml\"\n\tauthzKeysFileName             = \"authorized_keys\"\n\ttlsDir                        = \".tls\"\n\tcaDir                         = \"ca\"\n\tgraph                         = \"graph\"\n\tlabDirPrefix                  = \"clab-\"\n\tbackupDirName                 = \"bak\"\n\tCertFileSuffix                = \".pem\"\n\tKeyFileSuffix                 = \".key\"\n\tCSRFileSuffix                 = \".csr\"\n\tsshConfigFilePathTmpl         = \"/etc/ssh/ssh_config.d/clab-%s.conf\"\n)\n\n// clabTmpDir is the directory where clab stores temporary and/or downloaded files.\nvar clabTmpDir = filepath.Join(os.TempDir(), \".clab\")\n\n// TopoPaths creates all the required absolute paths and filenames for a topology.\n// generally all these paths are deduced from two main paths. The topology file path and the lab\n// dir path.\ntype TopoPaths struct {\n\ttopoFile  string\n\tvarsFiles []string\n\tlabDir    string\n\ttopoName  string\n\t// if an external CA certificate is used the path to the Cert file is stored here\n\texternalCACertFile string\n\t// if an external CA certificate is used the path to the Key file is stored here\n\texternalCAKeyFile string\n}\n\n// NewTopoPaths constructs a new TopoPaths instance.\nfunc NewTopoPaths(topologyFile string, varsFiles []string) (*TopoPaths, error) {\n\tt := &TopoPaths{}\n\n\terr := t.SetTopologyFilePath(topologyFile)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\n\tfor _, varsFile := range varsFiles {\n\t\terr = t.AppendTopologyVarsFilePath(varsFile)\n\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t}\n\n\treturn t, err\n}\n\n// SetTopologyFilePath sets the topology file path.\nfunc (t *TopoPaths) SetTopologyFilePath(topologyFile string) error {\n\tabsTopoFile, err := filepath.Abs(topologyFile)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\t// make sure topo file exists\n\t_, err = os.Stat(absTopoFile)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\tt.topoFile = absTopoFile\n\n\treturn nil\n}\n\n// AppendTopologyVarsFilePath adds a topology vars path.\nfunc (t *TopoPaths) AppendTopologyVarsFilePath(varsFile string) error {\n\tif varsFile == \"\" {\n\t\treturn nil\n\t}\n\n\tabsVarsFile, err := filepath.Abs(varsFile)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\t// make sure vars file exists\n\t_, err = os.Stat(absVarsFile)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\tt.varsFiles = append(t.varsFiles, absVarsFile)\n\n\treturn nil\n}\n\nfunc (t *TopoPaths) SetLabDir(p string) (err error) {\n\tif !clabutils.DirExists(p) {\n\t\treturn fmt.Errorf(\"folder %s does not exist or is not accessible\", p)\n\t}\n\n[Continue with byteOffset=2807]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796588862549
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`SetLabDir(p)` — is this used anywhere? grep. It requires the dir to exist. Where is `SetLabDir` called? Possibly for the `--name`-only destroy path (lab-name-only init). Let me grep.\n\nAlso the lab name-only case (destroy --name without topo): `TopologyFileIsSet()` false; lab dir? destroy_test says \"TopologyLabDir = empty for lab-name-only init\". Fine — checkReconfigureLabDir isn't in the destroy path.\n\nNow consider the case: `TopologyFilenameAbsPath()` when topo file is not set — returns \"\"? `samePath(topoFile, \"\")` — topoFile non-empty, \"\" → stat(\"\") fails → false. Fine.\n\nNow let's think about real correctness problems:\n\n1. **Deploy reconfigure with a changed lab dir & the old lab dir still existing**: `checkReconfigureLabDir` → containers all in topology → OK → reconfigure. destroy uses `ListNodesContainersIgnoreNotFound` (by node names) — fine, deletes the containers from the old lab dir. Then `os.RemoveAll(c.TopoPaths.TopologyLabDir())` removes the new dir. Fine. The old lab dir remains with stale state — pre-existing behavior, not PR-introduced.\n\n2. **Deploy reconfigure with the old lab dir moved (deployedHere)**: accepted.\n\n3. **`otherLabDirContainer` deployedHere heuristic risk**: Scenario — a user deployed lab \"lab\" from dir A (state file in A with topology). Then they `rm -rf`'d... no wait. Scenario: user deploys lab \"lab\" from dir A; then destroys it with `destroy` (no --cleanup) → containers gone, state Topology cleared (clearDeployedTopology). Then deploys lab \"lab\" from dir B (different topo). Then `rm -rf B/clab-lab`?? Unlikely.\n\nMore realistic: user deploys from A. Then deletes A's lab dir while containers run (unlikely). Or: the lab dir A is on a removable/unmounted path. Speculative. Skip.\n\nMore realistic false negative: **two topology files with the same lab name, where the lab dirs are the same** (same directory, e.g. `lab1.clab.yml` and `lab2.clab.yml` in the same folder, both `name: lab`). Then lab dirs are identical → no detection → the pre-existing behavior. The PR's claim \"a topology file can not take over a lab that another topology file deployed with the same name\" is only when lab dirs differ. Docs say \"deploy refuses to reconcile a lab whose nodes were deployed with another lab directory, e.g. from a different topology file\" — docs are accurate about the condition. The test suite comment is a bit broader but fine.\n\n4. **`checkRuntimeLabDir` placement in `apply` after `needsInitialDeploy`**: In `Deploy` (non-reconfigure), `needsInitialDeploy` is evaluated first, then `checkReconcileDeployOptions`, then `apply` → `checkRuntimeLabDir`. Fine. \n\nWhat about `needsInitialDeploy` returning true when the other lab's containers exist but they're all \"external\"? No—currentNodes from containers aren't external.\n\nWhat about the case where the other lab's containers exist but are *not* found because they're on a different runtime? Not relevant.\n\n5. **The ordering of `checkRuntimeLabDir` vs `LoadState` error**: when the lab dir of the other lab is gone and `LoadState` fails because the current lab dir's state file is corrupt → returns parse error rather than conflict. Minor.\n\n6. **`deployedHere` check only when the old dir is gone**. Consider the scenario of a moved lab where the old dir still exists (e.g. `cp -r` instead of `mv`, or git worktree, or the old directory is a copy): then the error says \"already deployed from this topology file with lab directory X, but its lab directory is now Y ... deploy it with the previous lab directory or use --reconfigure\". Reasonable.\n\nHmm, but here's a subtle issue: the topo file label comparison uses `samePath` which resolves symlinks via Stat. If the old topo file path (label) no longer exists (topo file moved) — `samePath` returns false → error says \"already deployed from <old path>\" — accurate enough. The user then needs to... the old dir is gone but the topo file moved to a different dir while CLAB_LABDIR_BASE stayed the same → lab dir same → no error. If CLAB_LABDIR_BASE unset and both moved → old dir gone → accepted. If moved the topo file but lab dir stayed because CLAB_LABDIR_BASE was set during both deployments → same lab dir → fine.\n\nNow what about the moved lab where the old dir is gone but the new lab dir has NO state file with topology? E.g. the user moved the lab dir manually with `mv` → state file moves too → fine. If the user moved only the topo file and the lab dir wasn't moved (old dir deleted?) then containers' NodeLabDir points to nonexistent → new lab dir has no state → error \"already deployed from this topology file with lab directory old...\" Hmm, wait: `deployedHere` false → return ctr → topoFile same as current → error \"deploy it with the previous lab directory or use --reconfigure\". Reasonable, since the state is lost anyway.\n\n7. **Performance**: `checkReconfigureLabDir` lists containers, then `deploy` → `destroy` lists containers again. One extra listing per reconfigure — negligible.\n\n8. **`containersOutsideTopology` duplicates logic in `runtimeNodeGroups`** (tool containers skip, root node name). Minor duplication; could reuse. It's ~20 lines. Could flag as P4: reuse — but `runtimeNodeGroups` builds groups; a small helper to extract the node name would be the reuse. Honestly it's minor; maybe mention as P4? The rules say \"Do not inflate stylistic preferences\". The duplication of the \"tool container skip + root node name\" logic exists in two places now; if a third label is introduced (e.g. a new way to identify belonging), both need updating. I'd consider P4 at most. Let me think about whether it's worth it. Hmm, there's a subtle semantic difference: runtimeNodeGroups uses `NodeName` only (skips if empty) and group by RootNodeName; containersOutsideTopology falls back to NodeName when RootNodeName is empty. Same semantics effectively. I'll skip or include as P4 — I'll probably skip to keep findings high-signal... Actually, let me consider more important things first.\n\n9. **Reconfigure check misses nodes excluded via... `c.nodeFilter`**? Deploy with reconfigure and `--node-filter`: the check uses all `c.Nodes` (the full topology? or filtered nodes?). If `c.Nodes` contains only filtered nodes... let me check how nodeFilter is applied — probably at createNodes time, not by removing from c.Nodes. Not important.\n\n10. **`checkReconfigureLabDir` guard `c.Config.Name == \"\"`**: fine.\n\n11. **Important: reconfigure when the other lab's containers all share names with this topology's nodes but the other lab has *tool containers*** — `deleteToolContainers` deletes tool containers of the lab name (sshx/gotty/tailscale) — including the other lab's tool containers. Since all nodes get replaced, that's consistent with \"replace\".\n\n12. **Reconfigure: orphan sidecars**: `discoverTailscaleContainers` + `deleteContainersDirect(orphanSidecars)` deletes internal tailscale sidecars not in c.Nodes — those are containers with NodeName label not in topology → the check would catch them if they have a different lab dir → refuse. OK, consistent (they'd be deleted by reconfigure). But wait — the check refuses when such a sidecar exists with another lab dir, even though reconfigure would have deleted it anyway and... the remaining non-sidecar nodes are the issue. Either way, refusing is safe.\n\n13. **The claim in the docstring \"Reconfigure destroys the nodes of the topology only\"** is slightly inaccurate (also tool containers of the lab name and orphan tailscale sidecars), but the gist holds.\n\n14. **`Deploy` reconfigure path when `c.Nodes` is empty?** E.g. a topology with no nodes (host-only links). Then `containersOutsideTopology` returns all node containers → if any container of the lab name exists with a different lab dir → refuse. If same lab dir → proceed; destroy lists by lab name (since len(c.Nodes)==0) and deletes all. Fine.\n\n15. **Now the most important potential issue: the `deployedHere` acceptance in `checkReconfigureLabDir`**. Scenario: Lab \"lab\" deployed from dir A (state in A). User copies the topo file to dir B *along with copying the lab dir* (e.g., `cp -r`), then deletes A's lab dir?? Unlikely.\n\nScenario more realistic: **Lab dir renamed/moved on the same host while the other topology was deployed**... no.\n\nScenario: **The current lab dir has state from an earlier deployment of this topology, containers from this lab dir were all destroyed manually (docker rm) without `clab destroy`**, so the state file still has `Topology`. Meanwhile another topo with the same lab name deployed from dir C. Then user deletes dir C (or C is on a tmpfs cleaned at reboot while docker containers... no, containers wouldn't survive reboot either). Hmm, honestly: containers running but lab dir gone is unusual except for the move case. The heuristic is reasonable. I won't flag.\n\n16. **Edge: `os.Stat(runtimeLabDir)` returns a permission error** → not IsNotExist → treated as existing → return ctr → error message. Fine.\n\n17. **Edge: `samePath` for directories on Windows**? `os.SameFile` works on Windows for files; for directories, `os.SameFile` works too (uses file index). OK.\n\n18. **Smoke test**: `${runtime} inspect` — on the podman runtime, `podman inspect -f '{{.State.Status}}'` works. The workflow has the matrix of test files; `35*.robot` added. OK. The `Cleanup` keyword uses `sudo rm -rf` — consistent with other suites? Let me check another robot file quickly for the pattern. Also `Run Clab Command ... ${env} ${CLAB_BIN}` — env var prefix in shell command; fine on Linux.\n\nOne issue: the test \"Dry-run of another topology file with the same lab name is refused\" expects the error to contain `\"${lab-name}\" is already deployed from`. In `Deploy` non-reconfigure with dryRun: `runtimeNodeGroups` → `needsInitialDeploy` false → `checkReconcileDeployOptions` → `apply` → `checkRuntimeLabDir` → error. Good.\n\n\"Apply of another topology file\" — `apply -t second` → `Apply` → runtimeNodeGroups → apply → checkRuntimeLabDir → error. Good.\n\n19. **Docs**: `docs/cmd/deploy.md` updated. Is there a `docs/cmd/apply.md` or `redeploy.md` that should mention this? Let me grep docs for \"reconciliation\" limits. Also check `docs/manual/conf-artifacts.md` mentions lab dir. The deploy.md reconciliation section seems to be shared (Apply probably refers to deploy.md). Let me grep for \"Only a subset of topology changes can be reconciled\".\n\n20. **Another potential issue — `checkRuntimeLabDir` is called in `apply` for *every* reconcile**, including `Deploy` reconciles. For a lab deployed via a symlinked path... handled by samePath. But consider **a lab deployed from a topology file under a path that includes a symlink, where the symlink target changed**? Nah.\n\nConsider **Docker Desktop / macOS**: labels store host paths; stat on host; fine.\n\nConsider **remote runtimes** (e.g. docker context pointing to a remote host, or `runtime` over SSH): containerlab supports remote docker hosts via DOCKER_HOST. In that case the lab dir path on the local machine may not exist on the remote host, but the labels were set from local paths; `os.Stat(runtimeLabDir)` is local; the lab dir is local. So samePath compares local paths consistently. OK.\n\nBut: **the lab dir was deployed on machine 1 and the deploy is run from machine 2 against the same remote docker host** (shared remote host scenario, e.g., a CI or a team shared server). Then the labels contain machine 1's lab dir; machine 2's lab dir differs → `os.Stat` of machine 1's dir on machine 2 → not exist → deployedHere check → machine 2's state file absent (unless synced) → false → error \"already deployed from this topology file with lab directory /home/user1/...; deploy it with the previous lab directory or use --reconfigure\". Hmm! This is a regression for multi-host users of a shared remote docker host: previously, deploy from machine 2 would reconcile the lab (the state file isn't present on machine 2 anyway, so reconciliation was based on runtime state — \"Older labs without this state file can still reconcile supported shape changes\"). Now it's refused, with a misleading hint. Is this scenario supported? Containerlab does support `DOCKER_HOST`/docker contexts; a topology can be deployed from a laptop against a remote docker engine... Actually, with a remote docker host, containerlab has known limitations (bind mounts: node lab dir bind mounts like /etc/hosts... linux nodes mount? For SR Linux etc. it mounts startup config files from local paths onto remote → broken). Hmm, for `kind: linux` with no config files, it works. Containerlab docs: \"running containerlab with remote docker host\" — let me grep docs for DOCKER_HOST.\n\nThis is an inference-based concern. With remote docker hosts, the deploy's \"touch\" of lab dir on local — the node lab dirs are created locally (`prepareDeployArtifacts` creates lab dir and node dirs, writes permissions). The labels refer to local paths. From machine 2, a second user's deploy of the same repo path (e.g. both at `/home/user/clab/topo.yml` or a shared NFS path) would have the same path → fine. Different paths → refused. Before the PR, reconcile from machine 2 would proceed. Is that \"materially worsened\"? It's a behavior change for a niche scenario, and arguably intended (the lab dir differs → state file differs). The error message is misleading (\"did CLAB_LABDIR_BASE change?\"). I could mention this as a P3 with uncertainty... Let me check docs for remote docker host support to decide."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs",
+              "pattern": "DOCKER_HOST|remote docker|docker context"
+            },
+            "output": "No matches."
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs",
+              "pattern": "Only a subset of topology changes can be reconciled|CLAB_LABDIR_BASE"
+            },
+            "output": "head/docs/manual/conf-artifacts.md:21:The lab directory name follows the `clab-<lab_name>` template. Thus, if the name of your lab is `srl02` you will find the `clab-srl02` directory created by default in the directory where topology file is located. The location can be changed by setting the  [... omitted end of long line]\nhead/docs/cmd/deploy.md:124:Only a subset of topology changes can be reconciled:\nhead/docs/cmd/deploy.md:143:  another [`CLAB_LABDIR_BASE`](#clab_labdir_base), is not reconciled, because its state file is\nhead/docs/cmd/deploy.md:511:#### `CLAB_LABDIR_BASE`\nhead/docs/cmd/deploy.md:513:To change the [lab directory](../manual/conf-artifacts.md#identifying-a-lab-directory) location, set `CLAB_LABDIR_BASE` environment variable accordingly. It denotes the base directory in which the lab directory will be created."
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core",
+              "pattern": "SetLabDir\\(",
+              "include": "*.go"
+            },
+            "output": "head/core/destroy.go:231:\t\terr = cc.TopoPaths.SetLabDir(labDir)\nhead/core/apply_test.go:221:\tif err := topoPaths.SetLabDir(labDir); err != nil {\nhead/core/apply_test.go:1115:\t\t\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/graph_test.go:122:\tif err := tp.SetLabDir(labDir); err != nil {\nhead/core/state_test.go:18:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/state_test.go:109:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/state_test.go:145:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/state_test.go:164:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/state_test.go:220:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/destroy_test.go:136:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/destroy_test.go:348:\tif err := paths.SetLabDir(labDir); err != nil {\nhead/core/destroy_test.go:827:\tif err := paths.SetLabDir(mismatched); err != nil {\nhead/core/network_mode_test.go:228:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/config_test.go:259:\tif err := topoPaths.SetLabDir(t.TempDir()); err != nil {\nhead/core/network_test.go:458:\tif err := paths.SetLabDir(t.TempDir()); err != nil {\nhead/core/network_test.go:509:\t\t\tif err := paths.SetLabDir(t.TempDir()); err != nil {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796588967369
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "No docs for remote docker host → skip the remote-host concern (mention in coverage notes maybe).\n\nNow, let me check the `Deploy` cmd path: does the CLI populate `c.Nodes` before `Deploy`? In `cmd/deploy.go`, NewContainerLab → `c.Init spine`... Let me check that `c.Nodes` is populated in `NewContainerLab`. grep \"c.Nodes\\[\" in core/config.go — yes config.go:336 builds node configs. Let me verify that `NewContainerLab` populates `c.Nodes` by default (unless some flag).\n\nAlso the `redeploy` command: `cmd/redeploy.go` — does it call Deploy with reconfigure? grep \"SetReconfigure\"."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/cmd",
+              "pattern": "SetReconfigure|NeedsInitialDeploy"
+            },
+            "output": "head/cmd/deploy.go:263:\t\tSetReconfigure(o.Deploy.Reconfigure).\nhead/cmd/deploy.go:291:\t\t\tcleanOnCancel, err = c.NeedsInitialDeploy(cobraCmd.Context())"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core/config.go",
+              "pattern": "c\\.Nodes\\[.*\\] = "
+            },
+            "output": "head/core/config.go:247:\tc.Nodes[nodeCfg.ShortName] = n\nhead/core/config.go:283:\tc.Nodes[nodeCfg.ShortName] = n"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796588972391
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Good. Now let's view cmd/deploy.go around line 255-300 to see the flow — maybe there's a `NeedsInitialDeploy` call before Deploy that would... not relevant to the check.\n\nNow let me double check the test `TestDeployReconfigureRefusesNodesOfAnotherLabDir`: `c.Deploy(ctx, &DeployOptions{reconfigure: true})` → `checkReconfigureLabDir` → `ListContainers` → mock → error. Good. Note that `DeployOptions{reconfigure: true}` is constructed directly (same package). Fine.\n\n`TestCheckReconfigureLabDirSkipsLabRuntime`: `recordingDeployLabRuntime{}` exists in the package presumably. grep.\n\nNow also examine: in `checkReconfigureLabDir`, for the \"same topology file, different lab dir\" case where the other lab dir still exists — all containers are in topology → passes → reconfigure → destroy by node names → removes containers from old lab dir → `os.RemoveAll(current lab dir)` → deploy. Good, as tested by the smoke test.\n\nBut wait, what about reconfigure where the lab dir changed AND the old topology had extra nodes no longer in the new topology (e.g. user removed node \"b\" from the topo file and simultaneously changed CLAB_LABDIR_BASE)? Then node \"b\" container (old lab dir) is outside the topology → refuse with \"--reconfigure does not replace them; destroy that lab first or use a different lab name\". The destroy hint: `containerlab destroy --name` → works. The user would be confused, though: the error says \"already deployed from this topology file with lab directory X and has nodes that are not part of this topology, e.g. \"b\"\" — it's actually accurate. OK.\n\nNow, the reconfigure destroy in `deploy` → `c.destroy(ctx, uint(len(c.Nodes)), true)` lists by nodes → so node \"b\" of the old lab dir would never be destroyed — the refusal is correct, since deploy would then fail with \"container name already in use\"? No — node b isn't in the new topology so no conflict... Actually the comment says \"the deployment would fail on the remaining nodes of that lab\" — for a different topo file case. For the same-topo-file-with-removed-node case, the deploy wouldn't fail, it'd just leave the stale node. Either way refusal is conservative.\n\nNow let me consider the **apply path `checkRuntimeLabDir` when currentNodes include root-namespace-based or external nodes without containers** — no containers → skip. Fine.\n\n**Potential issue: `checkRuntimeLabDir` for a `Deploy` of a lab with `SkipUniquenessCheck` external nodes** (e.g. ext containers, `external` kind)? External nodes: containers not created by clab — no NodeLabDir label → skipped. Good.\n\nNow **documentation**: `docs/cmd/deploy.md` — the \"reconciliation\" section. Is there a `docs/cmd/apply.md`? Let me check quickly whether apply docs reference deploy.md. Also `redeploy` docs: `redeploy` uses... grep cmd for redeploy: it wasn't matched with SetReconfigure, so `redeploy` probably calls deploy + destroy differently. Fine.\n\nLet me check the CI workflow: does the smoke test matrix include a list where `35*.robot` needs to also be added elsewhere (e.g. a second job for \"c9s\" or unit tests lists)? Let me read the workflow file."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/.github/workflows/smoke-tests.yml",
+              "limit": 90,
+              "offset": 20
+            },
+            "output": "    env:\n      AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY }}\n      AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET }}\n    strategy:\n      fail-fast: false\n      matrix:\n        test-suite:\n          - \"01*.robot\"\n          - \"02*.robot\"\n          - \"03*.robot\"\n          - \"04*.robot\"\n          - \"06*.robot\"\n          - \"08*.robot\"\n          - \"09*.robot\"\n          - \"10*.robot\"\n          - \"11*.robot\"\n          - \"12*.robot\"\n          - \"13*.robot\"\n          - \"14*.robot\"\n          - \"15*.robot\"\n          - \"17*.robot\"\n          - \"18*.robot\"\n          - \"19*.robot\"\n          - \"20*.robot\"\n          - \"21*.robot\"\n          - \"22*.robot\"\n          - \"23*.robot\"\n          - \"24*.robot\"\n          - \"25*.robot\"\n          - \"26*.robot\"\n          - \"27*.robot\"\n          - \"28*.robot\"\n          - \"29*.robot\"\n          - \"30*.robot\"\n          - \"31*.robot\"\n          - \"32*.robot\"\n          - \"33*.robot\"\n          - \"34*.robot\"\n          - \"35*.robot\"\n\n    # allow podman job to fail, since it started to fail on github actions\n    continue-on-error: ${{ inputs.runtime == 'podman' }}\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v7\n        with:\n          fetch-depth: 0\n\n      - uses: actions/download-artifact@v8\n        with:\n          name: containerlab-tests\n\n      - name: Move containerlab to usr/bin\n        run: sudo mv ./containerlab /usr/bin/containerlab && sudo chown root:root /usr/bin/containerlab && sudo chmod 4755 /usr/bin/containerlab\n\n      - name: Setup Podman\n        if: inputs.runtime == 'podman'\n        run: sudo bash ./.github/workflows/install-podman.sh\n\n      - name: Install uv\n        uses: astral-sh/setup-uv@v7\n        with:\n          # Install a specific version of uv.\n          version: ${{ inputs.uv_ver }}\n          enable-cache: true\n\n      - uses: actions/setup-python@v7\n        with:\n          # cache: pip\n          # cache-dependency-path: \"tests/requirements.txt\"\n          python-version-file: \"pyproject.toml\"\n\n      - name: Install the project\n        run: uv sync --all-extras --dev\n\n      - name: Sanitize test-suite name\n        run: echo \"TEST_SUITE=$(echo ${{ matrix.test-suite }} | tr -d '*')\" >> $GITHUB_ENV\n\n      # - name: setup tmate session\n      #   uses: mxschmitt/action-tmate@v3\n\n      - name: Activate virtualenv\n        run: |\n          . .venv/bin/activate\n          echo PATH=$PATH >> $GITHUB_ENV\n\n      - name: Run smoke tests\n        run: ./tests/rf-run.sh ${{ inputs.runtime }} ./tests/01-smoke/${{ matrix.test-suite }}\n\n      # upload test reports as a zip file\n\n[Continue with byteOffset=2860]"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core",
+              "pattern": "recordingDeployLabRuntime struct"
+            },
+            "output": "head/core/labruntime_gaps_test.go:14:type recordingDeployLabRuntime struct {"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "head/docs/cmd/*.md"
+            },
+            "output": "head/docs/cmd/capture.md\nhead/docs/cmd/completion.md\nhead/docs/cmd/deploy.md\nhead/docs/cmd/destroy.md\nhead/docs/cmd/events.md\nhead/docs/cmd/exec.md\nhead/docs/cmd/generate.md\nhead/docs/cmd/graph.md\nhead/docs/cmd/logs.md\nhead/docs/cmd/redeploy.md\nhead/docs/cmd/restart.md\nhead/docs/cmd/save.md\nhead/docs/cmd/start.md\nhead/docs/cmd/stop.md\nhead/docs/cmd/tui.md\nhead/docs/cmd/validate.md"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796588988004
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "The smoke test suite is one job per matrix entry (one robot file each); 35 added. Good.\n\nNow, let's examine the smoke test for an issue: \"Reconfigure with a changed lab directory redeploys the lab\" → `Run Clab Command In Other Lab Dir deploy -t first-topo --reconfigure`. The reconfigure destroy lists by node names → removes containers → `os.RemoveAll(new lab dir)` — new lab dir `${labdir-base}/clab-lab-name-conflict` doesn't exist yet; RemoveAll is fine. Then deploy creates it. \n\nThen \"Lab reconciles from the changed lab directory\": deploy from other lab dir; the containers' labels now have the new lab dir (since they were redeployed) → samePath → fine.\n\nWait, there's a subtle thing: in \"Deploy with a changed lab directory is refused\", the error must contain `${labdir-base}/clab-${lab-name}` — this is the \"now\" lab dir. Yes, the message includes `c.TopoPaths.TopologyLabDir()`. Good. And `Error Should Contain` strips whitespace — because the message wraps. Fine.\n\nNow let's check the `deploy.md` claim: \"`--reconfigure` does not resolve such a name conflict, see [reconfigure](#reconfigure)\". And the reconfigure section anchor `#reconfigure` exists? The diff context shows the \"#### dry-run\" after; the section before is presumably \"#### reconfigure\" or \"### reconfigure\". Let me check the heading names in deploy.md around line 230-245."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs/cmd/deploy.md",
+              "pattern": "^#+ "
+            },
+            "output": "head/docs/cmd/deploy.md:7:# deploy command\nhead/docs/cmd/deploy.md:9:### Description\nhead/docs/cmd/deploy.md:25:### Usage\nhead/docs/cmd/deploy.md:31:## Reconciliation behavior\nhead/docs/cmd/deploy.md:61:### Link apply modes\nhead/docs/cmd/deploy.md:86:#### Overriding the mode\nhead/docs/cmd/deploy.md:105:#### Validating that a kind supports live link changes\nhead/docs/cmd/deploy.md:122:### Reconciliation limitations\nhead/docs/cmd/deploy.md:159:### Flags\nhead/docs/cmd/deploy.md:161:#### topology\nhead/docs/cmd/deploy.md:173:##### Remote topology files\nhead/docs/cmd/deploy.md:175:###### Git\nhead/docs/cmd/deploy.md:201:###### HTTP(S)\nhead/docs/cmd/deploy.md:214:###### S3\nhead/docs/cmd/deploy.md:218:#### name\nhead/docs/cmd/deploy.md:226:#### vars\nhead/docs/cmd/deploy.md:235:#### reconfigure\nhead/docs/cmd/deploy.md:253:#### dry-run\nhead/docs/cmd/deploy.md:261:#### max-workers\nhead/docs/cmd/deploy.md:265:#### runtime\nhead/docs/cmd/deploy.md:288:#### timeout\nhead/docs/cmd/deploy.md:296:#### export-template\nhead/docs/cmd/deploy.md:302:#### export-rendered\nhead/docs/cmd/deploy.md:312:#### log-level\nhead/docs/cmd/deploy.md:321:#### node-filter\nhead/docs/cmd/deploy.md:335:#### skip-post-deploy\nhead/docs/cmd/deploy.md:352:#### skip-labdir-acl\nhead/docs/cmd/deploy.md:360:#### no-topology-cr\nhead/docs/cmd/deploy.md:368:#### emit-crs\nhead/docs/cmd/deploy.md:384:#### image-pull-secret\nhead/docs/cmd/deploy.md:394:#### expose-type\nhead/docs/cmd/deploy.md:411:#### no-persistence\nhead/docs/cmd/deploy.md:421:#### owner\nhead/docs/cmd/deploy.md:433:#### restore-all\nhead/docs/cmd/deploy.md:442:# Restore all nodes that have snapshots in ./snapshots directory\nhead/docs/cmd/deploy.md:445:# Restore from custom directory\nhead/docs/cmd/deploy.md:453:#### restore\nhead/docs/cmd/deploy.md:460:# Restore only r1 from a specific snapshot\nhead/docs/cmd/deploy.md:463:# Restore multiple nodes with specific snapshots\nhead/docs/cmd/deploy.md:474:# Restore all from ./snapshots, but override r3 with a different snapshot\nhead/docs/cmd/deploy.md:488:### Environment variables\nhead/docs/cmd/deploy.md:490:#### `CLAB_RUNTIME`\nhead/docs/cmd/deploy.md:503:#### `CLAB_VERSION_CHECK`\nhead/docs/cmd/deploy.md:511:#### `CLAB_LABDIR_BASE`\nhead/docs/cmd/deploy.md:517:### Examples\nhead/docs/cmd/deploy.md:519:#### Deploy a lab using the given topology file\nhead/docs/cmd/deploy.md:525:#### Deploy a lab and regenerate all configuration artifacts\nhead/docs/cmd/deploy.md:531:#### Preview changes to an already deployed lab\nhead/docs/cmd/deploy.md:551:#### Emit the clabernetes manifests instead of deploying\nhead/docs/cmd/deploy.md:559:#### Deploy a lab without specifying topology file\nhead/docs/cmd/deploy.md:567:#### Deploy a lab using short flag names\nhead/docs/cmd/deploy.md:573:#### Deploy a lab from a remote URL with curl"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 40,
+              "offset": 225,
+              "path": "head/docs/cmd/deploy.md"
+            },
+            "output": "\n#### vars\n\nGlobal `--vars` option for using specified json or yaml file to load template variables from for generating topology file.\n\nDefault is to lookup files with \"_vars\" suffix and common json/yaml file extensions next to topology file.\nFor example, for `mylab.clab.gotmpl` template of topology definition file, variables from `mylab.clab_vars.yaml` file will be used by default, if it exists, or one with `.json` or `.yml` extension.\n\nSee documentation on [Generated topologies](../manual/topo-def-file.md#generated-topologies) for more information and examples on how to use these variables.\n\n#### reconfigure\n\nThe local `--reconfigure | -c` flag instructs containerlab to first **destroy** the lab and all its directories and then start the deployment process. That will result in a clean (re)deployment where every configuration artefact will be generated (TLS, node config) from scratch.\n\nWithout this flag present, containerlab will reuse the available configuration artifacts found in the lab directory.\n\nRefer to the [configuration artifacts](../manual/conf-artifacts.md) page to get more information on the lab directory contents.\n\nManagement network overrides (`--network`, `--ipv4-subnet` and `--ipv6-subnet`) require a fresh\ndeployment. They are rejected when an existing lab is reconciled; use `--reconfigure` to apply\nthem by destroying and redeploying the lab.\n\nReconfigure destroys the nodes defined in the topology file it is given. It therefore does not\nreplace a lab that another topology file deployed with the same `name`: when that lab has\nrunning nodes that are not part of the given topology, the deployment is refused before any\nnode is destroyed. Destroy that lab first, e.g. with `containerlab destroy --name <lab name>`,\nor use a different lab name.\n\n#### dry-run\n\nThe local `--dry-run` flag prints the planned changes without applying them. For an already deployed lab this shows the [reconciliation plan](#reconciliation-behavior)—the nodes and links to add, delete, recreate, or restart. For a lab that is not deployed yet it reports that the lab would be deployed.\n\nWith the `c9s` runtime the plan also lists the Pods that a link change replaces, so a `recreate` on a VM-backed node is visible before it reboots. Nodes whose kind declares `live` link handling do not appear.\n\n`--dry-run` cannot be combined with `--reconfigure`, since reconfigure always destroys and redeploys the full lab.\n\n#### max-workers\n\nWith `--max-workers` flag, it is possible to limit the number of concurrent workers that create containers or wire virtual links. By default, the number of workers equals the number of nodes/links to create.\n\n\n[Continue with byteOffset=16686]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796588995401
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Docs fine. `containerlab destroy --name <lab name>` — does the destroy command with `--name` only work? Looking at destroy.go: default case uses ListContainers by lab name when topo file not set. And `makeCopyForDestroy(ctx, topo, labDir, ...)` uses the topo file label & lab dir → loads the topo from the label's path — which exists for the other lab. Good.\n\nNow, there's one more important thing to consider: the `apply` command with `--name`-only? `Apply` requires topo file. OK.\n\nAlso: **`redeploy` command** (`cmd/redeploy.go`): does it use `Deploy` non-reconfigure after a destroy? If it calls `c.destroy` then `c.deploy`... Let me check how redeploy works — if redeploy destroys only nodes of the topology and then deploys, the same conflict could arise (another topo's nodes). But redeploy isn't changed by this PR; the PR addresses Deploy's reconfigure. Not necessarily in scope, though \"check every changed path and relevant surrounding code\". Let me quickly grep redeploy."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/cmd",
+              "pattern": "Redeploy\\(|\\.Deploy\\(|\\.Apply\\("
+            },
+            "output": "head/cmd/deploy.go:300:\tresult, err := c.Deploy(cobraCmd.Context(), deploymentOptions)"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/core",
+              "pattern": "func \\(c \\*CLab\\) Redeploy"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796589013700
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "redeploy cmd — let me check `cmd/redeploy.go` quickly."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/cmd/redeploy.go",
+              "pattern": "redeploy|Deploy|destroy"
+            },
+            "output": "head/cmd/redeploy.go:10:func redeployCmd(o *Options) (*cobra.Command, error) { //nolint: funlen\nhead/cmd/redeploy.go:12:\t\tUse:   \"redeploy\",\nhead/cmd/redeploy.go:13:\t\tShort: \"destroy and redeploy a lab\",\nhead/cmd/redeploy.go:14:\t\tLong: \"destroy a lab and deploy it again based on the topology definition file\\n\" +\nhead/cmd/redeploy.go:15:\t\t\t\"reference: https://containerlab.dev/cmd/redeploy/\",\nhead/cmd/redeploy.go:26:\t\t\treturn redeployFn(cobraCmd, o)\nhead/cmd/redeploy.go:30:\t// Add destroy flags\nhead/cmd/redeploy.go:50:\t\t\"destroy all containerlab labs\",\nhead/cmd/redeploy.go:53:\t\t&o.Deploy.MaxWorkers,\nhead/cmd/redeploy.go:56:\t\to.Deploy.MaxWorkers,\nhead/cmd/redeploy.go:69:\t\t&o.Deploy.GenerateGraph,\nhead/cmd/redeploy.go:72:\t\to.Deploy.GenerateGraph,\nhead/cmd/redeploy.go:76:\t\t&o.Deploy.ManagementNetworkName,\nhead/cmd/redeploy.go:79:\t\to.Deploy.ManagementNetworkName,\nhead/cmd/redeploy.go:83:\t\t&o.Deploy.ManagementIPv4Subnet,\nhead/cmd/redeploy.go:86:\t\to.Deploy.ManagementIPv4Subnet,\nhead/cmd/redeploy.go:90:\t\t&o.Deploy.ManagementIPv6Subnet,\nhead/cmd/redeploy.go:93:\t\to.Deploy.ManagementIPv6Subnet,\nhead/cmd/redeploy.go:103:\t\t&o.Deploy.SkipPostDeploy,\nhead/cmd/redeploy.go:106:\t\to.Deploy.SkipPostDeploy,\nhead/cmd/redeploy.go:110:\t\t&o.Deploy.ExportTemplate,\nhead/cmd/redeploy.go:113:\t\to.Deploy.ExportTemplate,\nhead/cmd/redeploy.go:117:\t\t&o.Deploy.SkipLabDirectoryFileACLs,\nhead/cmd/redeploy.go:120:\t\to.Deploy.SkipLabDirectoryFileACLs,\nhead/cmd/redeploy.go:124:\t\t&o.Deploy.NoTopologyCR,\nhead/cmd/redeploy.go:126:\t\to.Deploy.NoTopologyCR,\nhead/cmd/redeploy.go:130:\t\t&o.Deploy.ImagePullSecret,\nhead/cmd/redeploy.go:132:\t\to.Deploy.ImagePullSecret,\nhead/cmd/redeploy.go:136:\t\t&o.Deploy.ExposeType,\nhead/cmd/redeploy.go:138:\t\to.Deploy.ExposeType,\nhead/cmd/redeploy.go:142:\t\t&o.Deploy.NoPersistence,\nhead/cmd/redeploy.go:144:\t\to.Deploy.NoPersistence,\nhead/cmd/redeploy.go:151:func redeployFn(cobraCmd *cobra.Command, o *Options) error {\nhead/cmd/redeploy.go:152:\tif err := validateDeployFlags(o); err != nil {\nhead/cmd/redeploy.go:156:\t// a lab runtime rejects some topologies only on deploy, so check them before the destroy\nhead/cmd/redeploy.go:163:\t\tif err := c.CheckLabRuntimeDeploy(); err != nil {\nhead/cmd/redeploy.go:168:\t// First destroy the lab\nhead/cmd/redeploy.go:169:\terr := destroyFn(cobraCmd, o)"
           }
         }
       ]
