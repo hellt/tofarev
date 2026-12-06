@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { ENDPOINT, MODEL } from '../src/config.js';
-import { catalog, reply, sse } from './fake-inference.js';
+import { catalog, reply, REVIEW_MODEL, sse } from './fake-inference.js';
 
 // Node preloads this fixture only for the parent CLI process in container tests.
 globalThis.fetch = async (target, init) => {
@@ -11,7 +11,7 @@ globalThis.fetch = async (target, init) => {
   }
   assert.equal(url.href, `${ENDPOINT}/chat/completions`);
   const body = JSON.parse(String(init?.body));
-  assert.equal(body.model, MODEL);
+  assert.equal(body.model, process.argv[2] === 'review' ? REVIEW_MODEL : MODEL);
   assert.doesNotMatch(JSON.stringify(body), /container-test-key/);
   if (process.argv[2] === 'digest') {
     return sse({ role: 'assistant', content: '# Digest\n\n## Core\n\n### Talk number 1: lossless fabric study\n\n- Fabric congestion.\n\n## Themes\n\n- Datacenter fabrics.\n' });

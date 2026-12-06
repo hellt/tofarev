@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { cases, evaluationSource } from '../src/evaluation.js';
 import { MODEL } from '../src/config.js';
+import { REVIEW_MODEL } from './fake-inference.js';
 
 const run = promisify(execFile);
 function cli(args: string[], extra: NodeJS.ProcessEnv = {}) {
@@ -33,7 +34,7 @@ test('container CLI review and digest produce the workflow artifacts', { timeout
     const result = JSON.parse(reviewed.stdout);
     assert.equal(result.failed, false);
     assert.equal(result.result.coverage.complete, true);
-    assert.equal(result.model, MODEL);
+    assert.equal(result.model, REVIEW_MODEL);
     assert.equal(JSON.parse(await readFile(path.join(work, 'progress.json'), 'utf8')).failed, false);
 
     const prompt = path.join(work, 'prompt.md');

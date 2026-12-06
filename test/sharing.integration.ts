@@ -5,14 +5,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { config } from '../src/config.js';
 import { review } from '../src/review.js';
-import { catalog } from './fake-inference.js';
+import { catalog, REVIEW_MODEL } from './fake-inference.js';
 import { evaluationSource, cases } from '../src/evaluation.js';
 import { SessionSnapshotSchema, renderSession } from '../src/session.js';
 import { sessionCapture } from '../src/session-capture.js';
 
 function sse(delta: unknown, finish = 'stop') {
   const event = (delta: unknown, reason: string | null) => `data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1,
-    model: 'zai-org/GLM-5.3-Flash', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
+    model: REVIEW_MODEL, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
   return new Response(event(delta, null) + event({}, finish) + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
 }
 test('Pi exports live tools and a final transcript before deleting local state', { timeout: 60_000 }, async () => {

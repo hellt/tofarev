@@ -328,7 +328,7 @@ export async function digest(file: string, c: Config, options: { transport?: typ
   readSources?: (requests: SourceRequest[]) => Promise<SourceResult[]>; catalog?: CatalogModel[] } = {}): Promise<DigestOutput> {
   const prompt = parsePrompt(await readFile(file, 'utf8'));
   const key = options.key ?? apiKey();
-  const selected = await selectModel(c.model, undefined, key, options.catalog ?? (() => fetchCatalog(key)));
+  const selected = await selectModel(c.model ?? MODEL, undefined, key, options.catalog ?? (() => fetchCatalog(key)));
   if ('error' in selected) return failedDigest(selected.error, prompt.key);
   const model = selected.id;
   const started = Date.now();
