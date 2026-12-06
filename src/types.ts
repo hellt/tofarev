@@ -13,6 +13,7 @@ export const RequestSchema = z.strictObject({
   policy: z.string().regex(/^[a-f0-9]{64}$/),
   model: Selector.optional(),
   modelId: ModelId.optional(),
+  // Older publishers recorded this flag before submitting a separate GitHub review.
   inlineAttempted: z.boolean().optional(),
   runUrl: z.string().max(512).regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/),
   state: z.enum(['running', 'completed', 'partial', 'failed']),
@@ -31,6 +32,7 @@ export const FindingSchema = z.strictObject({
 export type Finding = z.infer<typeof FindingSchema>;
 export const ResultSchema = z.strictObject({
   version: z.literal(1), findings: z.array(FindingSchema).max(100),
+  summary: z.string().trim().min(1).max(600).optional().describe('Two or three short sentences describing the PR changes reviewed so far.'),
   coverage: z.strictObject({ complete: z.boolean(), notes: z.array(z.string().max(2000)).max(100) }),
 });
 export type Result = z.infer<typeof ResultSchema>;

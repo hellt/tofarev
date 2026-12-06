@@ -60,6 +60,18 @@ Each finding SHALL contain a priority from P0 through P4, title, source revision
 
 ## ADDED Requirements
 
+### Requirement: Prose PR summary
+
+Pi SHALL summarize the changes in two or three short, factual sentences. The runner SHALL carry the summary forward across reviewed ranges and include it in the validated result independently of the findings list.
+
+#### Scenario: Review covers several diff ranges
+- **WHEN** Pi processes the next range
+- **THEN** it receives the prior summary and updates it with evidence from the current range
+
+#### Scenario: Review is interrupted after a usable result
+- **WHEN** earlier analysis exists and review stops before every range is complete
+- **THEN** the partial result retains the latest accepted summary and coverage notes
+
 ### Requirement: Grouped model mappings
 The pinned ToFaRev revision SHALL supply `models.yaml` as the source for model families and version aliases. Each family under `models` SHALL contain `latest` and versioned aliases with exact Token Factory IDs as values. Each `latest` ID SHALL have a versioned entry in its family. Family and version selectors SHALL resolve without collisions.
 

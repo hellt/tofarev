@@ -7,7 +7,7 @@ import { config } from '../src/config.js';
 import { review } from '../src/review.js';
 import { snapshotTools } from '../src/snapshot-tools.js';
 
-import { catalog, reply, sse } from './fake-inference.js';
+import { catalog, reply, REVIEW_SUMMARY, sse } from './fake-inference.js';
 test('pinned Pi delivers system policy, exposes only read tools, and ignores hostile project config', { timeout: 60_000 }, async () => {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'tofarev-fixture-')));
   try {
@@ -37,7 +37,7 @@ test('pinned Pi delivers system policy, exposes only read tools, and ignores hos
       if (calls.length === 3) return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_3', type: 'function', function: { name: 'grep', arguments: JSON.stringify({ path: `${dir}/head`, pattern: 'source-evidence', include: '*.go' }) } }] }, 'tool_calls');
       if (calls.length === 4) return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_4', type: 'function', function: { name: 'glob', arguments: JSON.stringify({ path: `${dir}/head`, pattern: '*.go' }) } }] }, 'tool_calls');
       if (calls.length === 5) return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_5', type: 'function', function: { name: 'grep', arguments: JSON.stringify({ path: os.tmpdir(), pattern: 'PUBLISHER_SECRET_SENTINEL' }) } }] }, 'tool_calls');
-      return sse({ role: 'assistant', content: JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }) });
+      return reply();
     }) as typeof fetch;
     const result = await review(dir, config({ limits: { durationMs: 45_000 } }), { key: 'fake-token', catalog, transport });
     assert.equal(result.failed, false, JSON.stringify({ result, calls: calls.length }));
@@ -45,7 +45,8 @@ test('pinned Pi delivers system policy, exposes only read tools, and ignores hos
     const system = calls[0].messages.filter((m: any) => m.role === 'system').map((m: any) => String(m.content)).join('\n');
     assert.match(system, /You are ToFaRev/);
     assert.match(system, /persisted state, ownership, or cleanup[\s\S]*`deploy`, `apply`, and `destroy`[\s\S]*Check upgrades/);
-    assert.match(system, /Return one JSON object matching this schema for the supplied range/);
+    assert.match(system, /Findings and coverage refer to the current diff range/);
+    assert.match(system, /In summary, explain the main changes/);
     assert.doesNotMatch(system, /provide a complete, readable Markdown review/);
     assert.ok(calls[1].messages.some((m: any) => m.role === 'tool' && JSON.stringify(m.content).includes('source-evidence')), JSON.stringify(calls[1].messages.filter((m: any) => m.role === 'tool')));
     const tools = calls[0].tools.map((t: any) => t.function.name);
@@ -76,10 +77,22 @@ test('malformed results get exactly one repair and invalid locations produce par
     assert.equal(calls, 2); assert.equal(broken.failed, true); assert.equal(broken.result, null);
     calls = 0;
     const repaired = await review(dir, config({ limits: { durationMs: 20_000 } }), { key: 'fake', catalog, transport: (async () => {
-      calls++; return sse({ role: 'assistant', content: JSON.stringify({ version: 1, findings: [{ priority: 'P2', title: 'bad location',
-        location: { revision: 'head', path: 'missing.go', start: 1, end: 1 }, problem: 'problem', trigger: 'trigger', impact: 'impact', suggestion: 'fix' }], coverage: { complete: true, notes: [] } }) });
+      calls++; return reply([{ priority: 'P2', title: 'bad location',
+        location: { revision: 'head', path: 'missing.go', start: 1, end: 1 }, problem: 'problem', trigger: 'trigger', impact: 'impact', suggestion: 'fix' }]);
     }) as typeof fetch });
     assert.equal(calls, 2); assert.equal(repaired.result?.findings.length, 0); assert.equal(repaired.result?.coverage.complete, false);
+    calls = 0;
+    const finding = { priority: 'P4', title: 'Fixture finding',
+      location: { revision: 'head', path: 'core/add.go', start: 1, end: 1 },
+      problem: 'Example problem.', trigger: 'Example trigger.', impact: 'Example impact.', suggestion: 'Example correction.' };
+    const missingSummary = await review(dir, config(), { key: 'fake', catalog, transport: async () => {
+      calls++;
+      return sse({ role: 'assistant', content: JSON.stringify({ version: 1, findings: [finding], coverage: { complete: true, notes: [] } }) });
+    } });
+    assert.deepEqual(missingSummary.result?.findings, [finding]);
+    assert.equal(calls, 1);
+    assert.equal(missingSummary.result?.coverage.complete, false);
+    assert.ok(missingSummary.result?.coverage.notes.some(note => note.includes('omitted the PR summary')));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -87,6 +100,8 @@ test('large diff reaches its last range across repeated compaction and retains e
   const { evaluationSource, cases } = await import('../src/evaluation.js');
   const source = await evaluationSource(cases.at(-1)!);
   const marker = 'LAST_CHANGED_RANGE';
+  const earlySummary = 'The PR adds a lab setup check.';
+  const finalSummary = `${earlySummary} It also updates the teardown path.`;
   const finding = { priority: 'P4', title: 'Early range finding', location: { revision: 'head', path: 'core/add.go', start: 1, end: 1 },
     problem: 'Example finding.', trigger: 'First range.', impact: 'Example.', suggestion: 'Correct the fixture.' };
   try {
@@ -103,7 +118,9 @@ test('large diff reaches its last range across repeated compaction and retains e
         pages++;
         const prompt = body.messages.filter((m: { role: string }) => m.role === 'user').at(-1)?.content;
         last ||= JSON.stringify(prompt).includes(marker);
-        const result = { version: 1, findings: pages === 1 ? [finding] : [], coverage: { complete: true, notes: [] } };
+        if (pages > 1) assert.match(JSON.stringify(prompt), /PR summary so far.*The PR adds a lab setup check/);
+        const result = { version: 1, findings: pages === 1 ? [finding] : [], summary: last ? finalSummary : earlySummary,
+          coverage: { complete: true, notes: [] } };
         return sse({ role: 'assistant', content: JSON.stringify(result) }, 'stop',
           { prompt_tokens: 31_000, completion_tokens: 80, total_tokens: 31_080 });
       },
@@ -114,6 +131,7 @@ test('large diff reaches its last range across repeated compaction and retains e
     assert.ok(resumedWithSummary);
     assert.ok(pages > 4 && last);
     assert.equal(out.result?.findings[0]?.title, finding.title);
+    assert.equal(out.result?.summary, finalSummary);
   } finally { await rm(source, { recursive: true, force: true }); }
 });
 
@@ -176,6 +194,7 @@ test('review reports unfinished scope if interrupted after a validated range', a
     assert.equal(out.failed, false);
     assert.equal(out.result?.coverage.complete, false);
     assert.deepEqual(out.result?.findings, [finding]);
+    assert.equal(out.result?.summary, REVIEW_SUMMARY);
     assert.ok(out.result?.coverage.notes.some(note => note.includes('Some changed ranges')));
     assert.deepEqual(await readdir(temp), []);
     const early = new AbortController();

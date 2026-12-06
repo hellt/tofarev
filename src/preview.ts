@@ -13,7 +13,9 @@ export function exampleReport(mode = 'findings') {
     impact: 'Describe a concrete consequence and justify severity.', suggestion: 'Describe the smallest practical correction.',
     ...(i === 2 ? { diagram: 'flowchart TD\nA["Input"]\nB["Changed behavior"]\nA --> B' } : {}),
   }));
-  const result: Result = { version: 1, findings: mode === 'empty' ? [] : findings, coverage: { complete: mode !== 'partial', notes: mode === 'partial' ? ['Some changed files were omitted.'] : [] } };
+  const result: Result = { version: 1, findings: mode === 'empty' ? [] : findings,
+    summary: 'This example PR consolidates runtime lookups during lab setup. It adds coverage for topologies with more than one node.',
+    coverage: { complete: mode !== 'partial', notes: mode === 'partial' ? ['Some changed files were omitted.'] : [] } };
   return renderReport(request, mode === 'failed' ? null : result, manifest, { currentHead: mode === 'stale' ? 'c'.repeat(40) : head,
-    ...(mode === 'shared' ? { sessionUrl: 'https://hellt.github.io/tofarev/sessions/290960521/1-1/', reviewId: 1 } : {}) }).body;
+    ...(mode === 'shared' ? { sessionUrl: 'https://hellt.github.io/tofarev/sessions/290960521/1-1/' } : {}) }).body;
 }

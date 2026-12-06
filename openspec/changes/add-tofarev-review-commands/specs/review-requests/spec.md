@@ -38,20 +38,16 @@ ToFaRev SHALL accept newly created PR conversation comments in the configured re
 - **THEN** authorization still uses the trusted allowlist and GitHub event metadata
 
 ### Requirement: Request lifecycle and idempotency
-The system SHALL maintain one bot-owned status comment and at most one advisory GitHub review per accepted request ID. Reprocessing a completed or partial request SHALL reuse its report without another inference run. A new command comment SHALL create a new request even for the same PR revision.
+The system SHALL maintain one bot-owned status comment per accepted request ID. Reprocessing a completed or partial request SHALL reuse its report without another inference run. A new command comment SHALL create a new request even for the same PR revision.
 
 #### Scenario: Repeated event or workflow rerun
 - **WHEN** an event for an already completed or partial request is processed again
-- **THEN** the existing result is retained without a duplicate comment, inline review, or model invocation
+- **THEN** the existing result is retained without a duplicate comment or model invocation
 
 #### Scenario: Recovering an interrupted request
 - **WHEN** the workflow is retried after an incomplete request
 - **THEN** it reuses the status comment and retains the recorded revision and exact model ID when available
 - **AND** only one execution for that request proceeds at a time
-
-#### Scenario: Inline review posted before the status update
-- **WHEN** a retry finds a GitHub review from the verified publishing account for the same request and reviewed commit
-- **THEN** it reuses that review and links it in the final status comment
 
 #### Scenario: App-owned status exists during account migration
 - **WHEN** the new Bot workflow receives a request already recorded by the trusted legacy App

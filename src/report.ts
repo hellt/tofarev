@@ -49,15 +49,6 @@ const findingDetails = (f: Finding) => [
   ['Problem', f.problem], ['Trigger', f.trigger], ['Impact', f.impact], ['Suggested correction', f.suggestion],
 ] as const;
 
-export function renderInlineFinding(r: Pick<Request, 'repository' | 'head' | 'mergeBase'>, f: Finding) {
-  const limit = 1500;
-  const details = findingDetails(f).map(([label, text]) => {
-    const summary = text.length <= limit ? text : text.slice(0, limit).replace(/\s+\S*$/, '') + '…';
-    return `**${label}:** ${prose(summary)}`;
-  });
-  return [`**${f.priority} - ${prose(f.title)}**`, ...details, sourceLink(r, f)].join('\n\n');
-}
-
 // Grammar v1 is deliberately restricted to GitHub-compatible, non-interactive
 // flowcharts and sequence messages. This parser is versioned with the bot, and
 // emits only the accepted source; it never executes Mermaid/HTML directives.
@@ -89,11 +80,14 @@ export function diagram(input?: string): string | null {
 
 export function renderReport(request: Request, result: Result | null, manifest: Manifest | null,
   options: { notes?: string[]; currentHead?: string; currentBase?: string; maxBytes?: number; sessionUrl?: string; sharingEnabled?: boolean;
-    sessionSyncPending?: boolean; model?: string; modelError?: string; reviewId?: number; inlineNotice?: string } = {}): { body: string; request: Request } {
+    sessionSyncPending?: boolean; model?: string; modelError?: string } = {}): { body: string; request: Request } {
   const model = options.model ? ModelId.parse(options.model) : undefined;
   const r = RequestSchema.parse(request);
   if (options.sessionUrl) SessionUrl.parse(options.sessionUrl);
   const checked = result && manifest ? formatInlineCode(validateLocations(ResultSchema.parse(result), manifest)) : null;
+  const summary = checked?.summary;
+  let renderedSummary = summary ? prose(summary) : '';
+  if (summary && Buffer.byteLength(renderedSummary) > 1600) renderedSummary = prose(summary.slice(0, 200).trimEnd()) + '…';
   const notes = [...new Set([...(options.notes ?? []), ...(checked?.coverage.notes ?? []), ...(manifest?.notes ?? [])])];
   let findings = [...(checked?.findings ?? [])].sort((a, b) => a.priority.localeCompare(b.priority) || a.location.path.localeCompare(b.location.path) || a.location.start - b.location.start);
   const total = findings.length;
@@ -106,9 +100,6 @@ export function renderReport(request: Request, result: Result | null, manifest: 
     if (r.head) body += `Reviewed [${r.head.slice(0, 12)}](https://github.com/${r.repository}/commit/${r.head})${model ? ` with \`${model}\`` : ''} · `;
     if (options.sessionUrl) body += `[Session log](${options.sessionUrl}) · `;
     body += `[Workflow run](${r.runUrl})`;
-    if (Number.isSafeInteger(options.reviewId) && options.reviewId! > 0) {
-      body += ` · [Inline review](https://github.com/${r.repository}/pull/${r.pr}#pullrequestreview-${options.reviewId})`;
-    }
     body += '\n\n';
     if (options.sessionUrl && options.sessionSyncPending) body += 'The live session link is retained. Final report synchronization could not be confirmed; finding details are included below.\n\n';
     if (options.currentHead && options.currentHead !== r.head) body += '**Newer commits are present; they were not reviewed.**\n\n';
@@ -116,7 +107,7 @@ export function renderReport(request: Request, result: Result | null, manifest: 
     if (r.state === 'partial') body += '**Partial review. The findings below do not cover all changes.**\n\n';
     if (r.state === 'failed') body += '**Review could not be completed. This is not a clean review.**\n\n';
     if (options.modelError) body += `${prose(options.modelError)}\n\n`;
-    if (options.inlineNotice) body += `${prose(options.inlineNotice)}\n\n`;
+    if (renderedSummary) body += `### TL;DR\n\n${renderedSummary}\n\n`;
     if (omitted) body += `**${omitted} findings omitted to fit the comment size limit.**\n\n`;
     if (findings.length) {
       body += '| Finding | Location |\n| --- | --- |\n';
@@ -130,8 +121,8 @@ export function renderReport(request: Request, result: Result | null, manifest: 
         const d = diagram(f.diagram); if (d) body += `\`\`\`mermaid\n${d}\n\`\`\`\n\n`;
         body += '</details>\n\n';
       }
-    } else if (checked && !omitted) body += options.reviewId ? 'See the inline review for the previously published findings.\n\n'
-      : r.state === 'completed' ? 'No actionable findings were found within the reviewed scope.\n\n' : 'No validated findings are available within the incomplete reviewed scope.\n\n';
+    } else if (checked && !omitted) body += r.state === 'completed' ? 'No actionable findings were found within the reviewed scope.\n\n'
+      : 'No validated findings are available within the incomplete reviewed scope.\n\n';
     if (!options.sessionUrl && options.sharingEnabled) body += 'Review session link unavailable. Finding details are included above when available.\n\n';
     body += '<details>\n<summary>review conditions</summary>\n\nSource inspection only; PR code, tests, and benchmarks were not executed.\n\n';
     if (notes.length) {
@@ -144,6 +135,7 @@ export function renderReport(request: Request, result: Result | null, manifest: 
     if (Buffer.byteLength(body) <= maxBytes) return { body, request: r };
     if (findings.length) findings = findings.slice(0, -1);
     else if (shownNotes) shownNotes--;
+    else if (renderedSummary) renderedSummary = '';
     else throw new Error('Report metadata exceeds the configured size limit');
   }
 }
@@ -176,6 +168,7 @@ ${result.coverage.complete ? 'Review complete within the supplied scope.' : '**P
 Source inspection only; PR code, tests, and benchmarks were not executed.
 
 `;
+  if (result.summary) body += `## TL;DR\n\n${prose(result.summary, true)}\n\n`;
   if (findings.length) {
     body += '| Finding | Location |\n| --- | --- |\n';
     for (const f of findings) body += `| **${f.priority} - ${text(f.title)}** | ${sourceLink(request, f)} |\n`;
