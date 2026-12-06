@@ -2,8 +2,8 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "62cd1c9e2fb320f1d665dcc773ae5f335d46e67b",
-  "updatedAt": "2026-12-06T19:34:19.809Z",
-  "state": "running",
+  "updatedAt": "2026-12-06T19:34:27.920Z",
+  "state": "failed",
   "info": {
     "id": "ses_9ee70b98cd3e43d584413c70a5b0e256",
     "title": "ToFaRev review"
@@ -460,6 +460,24 @@
             },
             "output": "\n\twg.Wait()\n}\n\nfunc (c *CLab) deleteNodes(ctx context.Context, workers uint) {\n\twg := new(sync.WaitGroup)\n\n\tconcurrentChan := make(chan clabnodes.Node)\n\n\tworkerFunc := func(i uint, input chan clabnodes.Node, wg *sync.WaitGroup) {\n\t\tdefer wg.Done()\n\n\t\tfor {\n\t\t\tselect {\n\t\t\tcase n := <-input:\n\t\t\t\tif n == nil {\n\t\t\t\t\tlog.FromContext(ctx).Debugf(\"Worker %d terminating...\", i)\n\t\t\t\t\treturn\n\t\t\t\t}\n\n\t\t\t\terr := n.Delete(ctx)\n\t\t\t\tif err != nil {\n\t\t\t\t\tlog.FromContext(ctx).Errorf(\n\t\t\t\t\t\t\"could not remove container %q: %v\",\n\t\t\t\t\t\tn.Config().LongName,\n\t\t\t\t\t\terr,\n\t\t\t\t\t)\n\t\t\t\t}\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n\t}\n\n\t// start concurrent workers\n\twg.Add(int(workers))\n\n\tfor i := range workers {\n\t\tgo workerFunc(i, concurrentChan, wg)\n\t}\n\n\t// send nodes to workers\n\tfor _, n := range c.Nodes {\n\t\tconcurrentChan <- n\n\t}\n\n\t// close channel to terminate the workers\n\tclose(concurrentChan)\n\n\twg.Wait()\n\n\t// Host and mgmt-br links must be removed only after node workers finish.\n\t// vxlan-stitch teardown deletes veth pairs from containers concurrently with\n\t// host-namespace VXLAN interfaces; running both at once races netlink deletes.\n\tc.deleteSpecialLinkNodes(ctx)\n}\n\nfunc (c *CLab) deleteSpecialLinkNodes(ctx context.Context) {\n\tspecialNodes := append(\n\t\t[]clablinks.Node{clablinks.GetHostLinkNode()},\n\n[Continue with byteOffset=21608]"
           }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796585644493
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Everything confirmed. Line references for the summary: head/core/destroy.go:724-731 (deleteNodes), 733-784 (deleteNodesConcurrently), guarded send at 774-779; test at head/core/destroy_test.go:32-71. Base: unguarded send at base/core/destroy.go:759-761.\n\nNo findings. Return JSON."
+        },
+        {
+          "type": "text",
+          "text": "```json\n{\"version\":1,\"findings\":[],\"summary\":\"`core/destroy.go` splits `deleteNodes` (head lines 724-731) so that the worker fan-out moves into a new package-level `deleteNodesConcurrently(ctx, nodes, workers)` (head lines 733-784), while `deleteSpecialLinkNodes` is still called only after the workers have stopped. The node-dispatch loop (head lines 774-779) now selects between sending on the unbuffered worker channel and `ctx.Done()`, replacing the unguarded `concurrentChan <- n` at `base/core/destroy.go:760` that blocked forever once every worker had exited through `ctx.Done()`, for example during the 20s `maxCancelledDestroyTimeout` rollback of a cancelled deploy. A new test `TestDeleteNodesConcurrentlyReturnsWhenContextIsDone` (`core/destroy_test.go` lines 32-71) covers this with one worker, four mocked nodes, and a cancellation raised inside the first `Delete`, repeated 20 times.\",\"coverage\":{\"complete\":true,\"notes\":[\"Re-read `head/core/destroy.go` lines 690-810 and `base/core/destroy.go` lines 720-780 to confirm the line references used in the summary and that the guarded send is the only behavioural change.\",\"Traced the single caller `CLab.destroy` at `head/core/destroy.go:501`; `maxWorkers` is normalised to a non-zero value at lines 481-483 before `deleteNodes` is called, so the sender cannot be left without any worker while the context is still live.\",\"Checked `head/mocks/mocknodes/node.go`: the mocked `Delete(context.Context) error` and `Config() *types.NodeConfig` signatures match the calls made by `workerFunc`, and the `time`, `context`, and `sync` imports needed by the new test are already present in `head/core/destroy_test.go`.\",\"Considered having the dispatch loop stop at the first `ctx.Done()` instead of continuing over the remaining nodes; because the workers have already exited no further send can complete, the extra iterations are cheap selects, and a still-draining worker may usefully finish best-effort deletions, so no change is recommended.\",\"Verified the test comment about the 20s rollback timeout against `maxCancelledDestroyTimeout` in `head/cmd/context.go`.\",\"Internal refactor with no user-visible behaviour, CLI, schema, or documentation changes; no tests were executed.\" ]}}\n```"
         }
       ]
     }
