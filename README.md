@@ -2,7 +2,7 @@
 
 On-demand PR reviews using Pi and Nebius Token Factory in GitHub Actions.
 
-An allowed maintainer posts `@tofarev-bot review` in a PR conversation. Add `model=glm` to select the release listed in `models.yaml`. The bot reports P0–P4 findings in one status comment and posts verified inline findings under **Files changed**. [Model selection](docs/models.md)
+An allowed maintainer posts `@tofarev review` in a PR conversation. Add `model=glm` to select the release listed in `models.yaml`. The bot reports P0–P4 findings in one status comment and posts verified inline findings under **Files changed**. [Model selection](docs/models.md)
 
 The canonical [review policy](prompts/containerlab-review.md) checks correctness, clarity, performance, repository Karpathy/Ponytail rules, documentation and topology/schema consistency. Source is treated as data; PR code is never executed.
 

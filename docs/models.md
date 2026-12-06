@@ -1,15 +1,15 @@
 # Model selection
 
-ToFaRev runs one Token Factory model per review. Use `@tofarev-bot help` to see the review commands and deployed model aliases.
+ToFaRev runs one Token Factory model per review. Use `@tofarev help` to see the review commands and deployed model aliases.
 
 ## Request a model for one review
 
 Add `model=` on the same line as the review command.
 
 ```text
-@tofarev-bot review model=glm
+@tofarev review model=glm
 @tofarev review model=glm-5.3-flash
-@tofarev-bot review model=kimi
+@tofarev review model=kimi
 /tofarev review model="deepseek v4.1 flash"
 ```
 
@@ -41,7 +41,7 @@ Update the YAML and advance the Caller workflow pin to promote a new release. Th
 
 ## Default model
 
-`@tofarev-bot review` uses trusted `model` configuration. The default is `zai-org/GLM-5.3-Flash`.
+`@tofarev review` uses trusted `model` configuration. The default is `zai-org/GLM-5.3-Flash`.
 A trusted exact provider ID bypasses selector matching. The Digest writer resolves its `model` setting through the Token Factory catalog.
 
 ```json

@@ -23,12 +23,12 @@ This produces `dist/`. Keep generated build output out of Git; the runner rebuil
 
 ## 2. Set up the publishing account
 
-Use the dedicated GitHub account `tofarev-bot` with the approved Nebius avatar. Give it access to the target repository. Use a fine-grained personal access token scoped to that repository with **Pull requests: Read and write**. Set its expiration according to the organization’s policy. A fine-grained token requires eligible access to an organization-owned repository. Verify the token in a controlled sandbox before production. [GitHub token setup and limits](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+Use the dedicated GitHub account `tofarev` with the approved Nebius avatar. Give it access to the target repository. Containerlab uses a classic personal access token with the `repo` scope. On eligible organization repositories, you can scope a fine-grained token to the target repository with **Pull requests: Read and write**. Set its expiration according to the organization’s policy. Verify the token in a controlled sandbox before production. [GitHub token setup and limits](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 
 Get the account's numeric user ID from GitHub.
 
 ```sh
-gh api users/tofarev-bot --jq .id
+gh api users/tofarev --jq .id
 ```
 
 ## 3. Configure the Caller workflow repository
@@ -37,8 +37,8 @@ Add these entries in **Settings → Secrets and variables → Actions** for the 
 
 | Type | Name | Value |
 | --- | --- | --- |
-| Secret | `TOFAREV_BOT_TOKEN` | Scoped publishing token for `tofarev-bot` |
-| Variable | `TOFAREV_BOT_USER_ID` | Numeric GitHub user ID of `tofarev-bot` |
+| Secret | `TOFAREV_BOT_TOKEN` | Publishing token for `tofarev` |
+| Variable | `TOFAREV_BOT_USER_ID` | Numeric GitHub user ID of `tofarev` |
 | Secret | `TOFAREV_API_KEY` | Nebius Token Factory key |
 | Secret | `TOFAREV_PAGES_DEPLOY_KEY` | Pages deploy key when session sharing is enabled |
 
@@ -75,7 +75,7 @@ Install the generated file in Containerlab:
 2. In a Containerlab checkout, copy it to `.github/workflows/tofarev.yml`, commit it, and push it through the repository's normal review process. Alternatively, use GitHub's **Add file → Create new file**, name it `.github/workflows/tofarev.yml`, and paste the generated YAML.
 3. Get the file onto Containerlab's **default branch** (`main`). A workflow present only in a pull request will not receive these comment events.
 4. Confirm the secrets and numeric user ID from step 3 are configured.
-5. As an allowed user, submit `@tofarev-bot review model=glm` in a new PR conversation comment. Check Actions and the status comment. The review links to any inline findings under **Files changed**.
+5. As an allowed user, submit `@tofarev review model=glm` in a new PR conversation comment. Check Actions and the status comment. The review links to any inline findings under **Files changed**.
 
 The [illustrative example](examples/containerlab-workflow.yml) uses dummy `owner/tofarev` and `aaaa…` values and must not be installed unchanged. You do not need to copy the bot source into Containerlab; the caller references the pinned workflow in the bot repository.
 

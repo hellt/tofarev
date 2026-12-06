@@ -33,7 +33,7 @@ export function isPublisher(user: GitHubUser | null, c: Config) {
 }
 
 export async function verifyPublisher(api: GitHub, c: Config) {
-  if (!c.botUserId) throw new Error('Configure the numeric tofarev-bot user ID');
+  if (!c.botUserId) throw new Error(`Configure the numeric ${BOT_LOGIN} user ID`);
   const user = await api.authenticatedUser();
   if (!isPublisher(user, c) || user.login.toLowerCase() !== BOT_LOGIN) throw new Error('GitHub publishing account mismatch');
 }
@@ -105,8 +105,8 @@ export async function replyWithHelp(api: GitHub, c: Config, a: Admission) {
   const options = await loadModelRegistry();
   const choices = [...options.values()].map(({ selector, id }) => `- \`${selector}\` → \`${id}\``).join('\n');
   const body = `${tag}\n## ToFaRev commands\n\n` +
-    '`@tofarev-bot review [model=<selector>]` starts a review. `@tofarev review` and `/tofarev review` also work.\n\n' +
-    '`@tofarev-bot help` lists commands and model selectors.\n\n' + choices;
+    `\`@${BOT_LOGIN} review [model=<selector>]\` starts a review. \`/tofarev review\` also works.\n\n` +
+    `\`@${BOT_LOGIN} help\` lists commands and model selectors.\n\n` + choices;
   try { await api.create(a.repository, a.pr, body); }
   catch (error) { if (!await posted()) throw error; }
 }

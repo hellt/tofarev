@@ -10,7 +10,7 @@ export function event(user = 'hellt'): any {
   return { action: 'created', repository: { id: 290960521, full_name: 'srl-labs/containerlab' },
     issue: { number: 42, pull_request: {} }, comment: { id: 7, body: '/tofarev review', user: { id: 10, login: user, type: 'User' } } };
 }
-export const bot = { id: 17, login: 'tofarev-bot', type: 'User' };
+export const bot = { id: 17, login: 'tofarev', type: 'User' };
 const legacyApp = { id: 18, login: 'tofarev[bot]', type: 'Bot' };
 const configured = config({ botUserId: bot.id });
 export const request: Request = { version: 1, key: '290960521:7', repository: 'srl-labs/containerlab', repositoryId: 290960521,
@@ -28,7 +28,7 @@ test('admission uses comment identity and exact command, never sender or PR conf
   }
   assert.equal(admit(event(), 'pull_request_review_comment', config()), null);
   const e = event(); e.comment.body = ' \n/tofarev review\n '; assert.ok(admit(e, 'issue_comment', config()));
-  e.comment.body = '@tofarev-bot help';
+  e.comment.body = '@tofarev help';
   assert.equal(admit(e, 'issue_comment', configured)?.verb, 'help');
   e.comment.user.id = bot.id;
   assert.equal(admit(e, 'issue_comment', configured), null);
@@ -143,7 +143,7 @@ test('a requested model is recorded in the marker and status comment, and must m
 });
 
 test('a different publishing credential stops all GitHub writes', async () => {
-  for (const response of [new Response('private response', { status: 401 }), Response.json({ ...bot, id: 99 }), Response.json({ ...bot, login: 'hellt' })]) {
+  for (const response of [new Response('private response', { status: 401 }), Response.json({ ...bot, id: 99 }), Response.json({ ...bot, login: 'tofarev-bot' })]) {
     const api = new GitHub('private token', (async (url: string, init: RequestInit) => {
       assert.equal(init.method, 'GET');
       if (url.endsWith('/user')) return response;
@@ -173,6 +173,7 @@ test('help publishes model choices once without resolving a PR or preparing sour
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.equal(await prepare(e, 'issue_comment', configured, api, '/unused', request.runUrl), null);
   }
+  assert.match(response!.body, /`@tofarev review \[model=<selector>\]`/);
   assert.match(response!.body, /`glm` → `zai-org\/GLM-5.4`/);
   assert.match(response!.body, /`glm-5.3-flash` → `zai-org\/GLM-5.3-Flash`/);
 });

@@ -19,7 +19,7 @@ The extension adds command and model suggestions to the new comment on a Contain
 
 ## Write a comment
 
-Type `@tofarev-bot` or `@tofarev` followed by a space. Choose `review` or `help`. After `review`, choose `model=`. Type part of a selector to filter the list. Each family shows the model ID it currently selects.
+Type `@tofarev` followed by a space. Choose `review` or `help`. After `review`, choose `model=`. Type part of a selector to filter the list. Each family shows the model ID it currently selects. The extension also accepts the existing `@tofarev-bot` prefix.
 
 Use the arrow keys to highlight an option. Select it with Tab, Enter, or the pointer. Press Escape to dismiss the list. Submit the draft with GitHub's **Comment** button when ready.
 

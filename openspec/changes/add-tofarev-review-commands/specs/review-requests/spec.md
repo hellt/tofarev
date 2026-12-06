@@ -6,7 +6,7 @@
 ToFaRev SHALL accept newly created PR conversation comments in the configured repository from allowlisted human authors. The repository defaults to `srl-labs/containerlab`. The default allowlist is `hellt`, `flosch62`, and `kaelemc`, matched without letter-case sensitivity. A trimmed review command SHALL use `@tofarev-bot review`, `@tofarev review`, or `/tofarev review` with one optional same-line `model=` suffix. GitHub comment metadata and trusted configuration SHALL determine authorization before publication or paid inference.
 
 #### Scenario: Allowed maintainer requests a review
-- **WHEN** an allowed user posts `@tofarev-bot review` on an open PR in the configured repository
+- **WHEN** an allowed user posts `@tofarev review` on an open PR in the configured repository
 - **THEN** ToFaRev accepts a request associated with that repository, PR, and comment ID
 
 #### Scenario: Allowed maintainer requests a specific model
@@ -74,6 +74,6 @@ Accepted requests SHALL end in a completed, partial, or failed state within conf
 ToFaRev SHALL answer `@tofarev-bot help` and `@tofarev help` for an authorized author with usage and model aliases from the deployed `models.yaml`.
 
 #### Scenario: Maintainer asks for help
-- **WHEN** an authorized maintainer posts `@tofarev-bot help` in the PR conversation
+- **WHEN** an authorized maintainer posts `@tofarev help` in the PR conversation
 - **THEN** the response lists supported review syntax, model families, and versioned aliases
 - **AND** ToFaRev skips source preparation and inference

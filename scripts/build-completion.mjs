@@ -21,7 +21,7 @@ await copyFile('extension/content.css', `${outdir}/content.css`);
 await writeFile(`${outdir}/manifest.json`, JSON.stringify({
   manifest_version: 3,
   name: 'ToFaRev completions',
-  version: '0.1.0',
+  version: '0.1.1',
   minimum_chrome_version: '120',
   description: 'Complete ToFaRev commands and model selectors in GitHub pull request comments.',
   host_permissions: ['https://raw.githubusercontent.com/*'],
