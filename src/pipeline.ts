@@ -6,12 +6,11 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { GitHub, type Pull } from './github.js';
-import { admit, beginRequest, isPublisher, marker, parseMarker, replyWithHelp, statusBody, publishedSessionUrl, verifyPublisher } from './requests.js';
+import { admit, beginRequest, isPublisher, parseMarker, replyWithHelp, statusBody, publishedSessionUrl, verifyPublisher } from './requests.js';
 import { policyHash } from './review-policy.js';
 import { fetchSource, snapshot } from './source.js';
-import { ManifestSchema, RequestSchema, ReviewOutputSchema, SessionUrl, SourceFileSchema, validateLocations } from './types.js';
-import { formatInlineCode, renderReport } from './report.js';
-import { publishInlineReview } from './inline-review.js';
+import { ManifestSchema, RequestSchema, ReviewOutputSchema, SessionUrl, SourceFileSchema } from './types.js';
+import { renderReport } from './report.js';
 import { allowedSessionUrl } from './pages.js';
 
 export const PreparedSchema = z.strictObject({ request: RequestSchema, commentId: z.number().int().positive(),
@@ -74,7 +73,7 @@ async function publicationContext(prepared: unknown, c: Config, api: GitHub) {
   if (!current || current.head !== r.head || current.base !== r.base || current.mergeBase !== r.mergeBase || current.runUrl !== r.runUrl ||
     current.policy !== r.policy || current.model !== r.model || current.modelId !== r.modelId) throw new Error('Publication marker mismatch');
   if (current.state === 'running') await verifyPublisher(api, c);
-  return { p, r, current, comment, sessionUrl: publishedSessionUrl(comment.body) };
+  return { p, r, current, sessionUrl: publishedSessionUrl(comment.body) };
 }
 export async function progress(prepared: unknown, session: unknown, c: Config, api: GitHub) {
   const url = z.strictObject({ url: SessionUrl }).parse(session).url;
@@ -86,7 +85,7 @@ export async function progress(prepared: unknown, session: unknown, c: Config, a
   return { skipped: false };
 }
 export async function publish(prepared: unknown, output: unknown, c: Config, api: GitHub, reviewJobStatus?: string) {
-  const { p, r, current, comment, sessionUrl: existingSessionUrl } = await publicationContext(prepared, c, api);
+  const { p, r, current, sessionUrl: existingSessionUrl } = await publicationContext(prepared, c, api);
   if (current.state !== 'running') return { skipped: true };
   const parsed = ReviewOutputSchema.safeParse(output);
   const value = parsed.success ? parsed.data : { result: null, failed: true, notes: ['Reviewer result was unavailable or invalid.'] };
@@ -98,14 +97,8 @@ export async function publish(prepared: unknown, output: unknown, c: Config, api
   let pull: Pull | undefined;
   try { pull = await api.pull(r.repository, r.pr); }
   catch { notes.push('Unable to check whether newer commits are present.'); }
-  const checked = value.result && p.manifest ? formatInlineCode(validateLocations(value.result, p.manifest)) : null;
-  const inline = await publishInlineReview(api, c, current, p.commentId, pull, checked?.findings ?? [], async () => {
-    const attempting = { ...current, inlineAttempted: true };
-    await api.update(r.repository, p.commentId, comment.body.replace(/^[^\n]+/, marker(attempting)));
-    current.inlineAttempted = true;
-  });
-  const rendered = renderReport(current, value.result, p.manifest, { notes, currentHead: inline.pull?.head?.sha, currentBase: inline.pull?.base?.sha,
-    reviewId: inline.reviewId, inlineNotice: inline.inlineNotice, maxBytes: c.limits.reportBytes, model: value.model, modelError: value.modelError,
+  const rendered = renderReport(current, value.result, p.manifest, { notes, currentHead: pull?.head?.sha, currentBase: pull?.base?.sha,
+    maxBytes: c.limits.reportBytes, model: value.model, modelError: value.modelError,
     sessionUrl: c.shareSessions ? value.sessionUrl ?? retainedSessionUrl : undefined, sharingEnabled: c.shareSessions,
     sessionSyncPending: Boolean(value.sessionSyncPending || (c.shareSessions && retainedSessionUrl && !value.sessionUrl)) });
   await api.update(r.repository, p.commentId, rendered.body);

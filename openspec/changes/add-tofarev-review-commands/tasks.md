@@ -22,13 +22,13 @@
 - [x] 3.3 Add evaluation cases for shared ownership and user-managed resources. Verify the scorer distinguishes expected, missed, duplicate, and unsupported findings.
 - [x] 3.4 Document the policy comparison using identical Pi and model settings. Record the two expected findings and fixed revision from Containerlab PR #3660.
 
-## 4. Advisory inline reviews
+## 4. Conversation report and PR summary
 
-- [x] 4.1 Verify findings against GitHub's PR file patches and the recorded commits. Test additions, deletions, renames, missing patches, and stale comparisons.
-- [x] 4.2 Render safe inline comments and submit one `COMMENT` review tied to the recorded head. Test the GitHub request and returned review link.
-- [x] 4.3 Recover an existing review from the verified author and request marker. Test ambiguous creation and a retry after the status update fails.
-- [x] 4.4 Link the advisory review from the status comment. Verify findings, source links, coverage, and the fallback notice when inline publication fails.
-- [x] 4.5 Document inline review behavior and fallback in `docs/reports.md`. Check report previews against the updated formatter.
+- [x] 4.1 Publish findings only by updating the request's original conversation comment. Verify retries and older status markers.
+- [x] 4.2 Carry a short prose PR summary across diff ranges and retain it in partial progress. Verify compaction and interruption.
+- [x] 4.3 Render the TL;DR above source-linked findings. Verify empty findings, escaping, and the comment budget.
+- [x] 4.4 Include the TL;DR with the validated result in the session export.
+- [x] 4.5 Update review documentation and check the rendered report previews.
 
 ## 5. Live completion
 
@@ -39,5 +39,5 @@
 ## 6. End-to-end verification
 
 - [x] 6.1 Run `npm run check`, `npm run test:pi`, `npm run test:e2e`, and `npm run test:container`. Run the Python caller generator tests.
-- [ ] 6.2 In the sandbox, verify mention commands, `help`, and live completion. Verify the machine account, exact model, inline review, and retry behavior.
+- [ ] 6.2 In the sandbox, verify mention commands, `help`, and live completion. Verify the machine account, exact model, single conversation report with TL;DR, and retry behavior.
 - [x] 6.3 Run the opt-in policy comparison on the same recorded inputs. Record findings, severity, coverage, model ID, and policy hash.

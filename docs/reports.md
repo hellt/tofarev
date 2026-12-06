@@ -1,12 +1,10 @@
 # Report previews
 
-The shared preview shows the summary table, collapsed details, session link, and inline review link. Run `npm run preview -- shared` to reproduce it. [Shared preview](examples/shared.md)
+The shared preview shows the PR TL;DR, finding table, collapsed details, and session link. Run `npm run preview -- shared` to reproduce it. [Shared preview](examples/shared.md)
 
-## Inline findings
+## Conversation report
 
-ToFaRev can submit one advisory GitHub `COMMENT` review for the recorded head. Verified additions and deletions get inline comments under **Files changed**. Each comment gives the severity, problem, trigger, impact, and correction. The status comment links to the inline review.
-
-When a finding lacks a valid diff anchor, its full details stay in the status comment. This also covers a changed PR comparison or a GitHub inline publication failure. Those findings keep their original commit links. Reruns recover an existing inline review by its request marker and verified author. [GitHub reviews](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
+ToFaRev updates the request's original GitHub conversation comment. A short prose TL;DR explains what changed, including when the review finds no issues. The same comment carries every finding that fits the report budget, with links to lines in the recorded source.
 
 Run `npm run preview` or `npm run preview -- partial`. To save clean Markdown without npm's log preamble:
 

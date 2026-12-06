@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { config } from '../src/config.js';
 import { review } from '../src/review.js';
-import { catalog, REVIEW_MODEL } from './fake-inference.js';
+import { catalog, REVIEW_MODEL, REVIEW_SUMMARY } from './fake-inference.js';
 import { evaluationSource, cases } from '../src/evaluation.js';
 import { SessionSnapshotSchema, renderSession } from '../src/session.js';
 import { sessionCapture } from '../src/session-capture.js';
@@ -33,7 +33,8 @@ test('Pi exports live tools and a final transcript before deleting local state',
         }
         await new Promise(resolve => setTimeout(resolve, 16_000));
         live = SessionSnapshotSchema.parse(JSON.parse(await readFile(path.join(directory, 'snapshot.json'), 'utf8')));
-        return sse({ role: 'assistant', reasoning_content: 'Check the supplied evidence.', content: '```json\n{"version":1,"findings":[],"coverage":{"complete":true,"notes":[]}}\n```' });
+        const result = { version: 1, findings: [], summary: REVIEW_SUMMARY, coverage: { complete: true, notes: [] } };
+        return sse({ role: 'assistant', reasoning_content: 'Check the supplied evidence.', content: '```json\n' + JSON.stringify(result) + '\n```' });
       }) as typeof fetch,
     });
     assert.equal(result.failed, false); assert.equal(calls, 2);
@@ -42,6 +43,7 @@ test('Pi exports live tools and a final transcript before deleting local state',
     const text = await readFile(path.join(directory, 'snapshot.json'), 'utf8');
     const final = SessionSnapshotSchema.parse(JSON.parse(text));
     assert.equal(final.state, 'completed'); assert.ok(final.report?.includes('ToFaRev review'));
+    assert.ok(final.report?.includes(REVIEW_SUMMARY));
     assert.ok(final.messages.some(m => m.parts.some(p => p.type === 'text' && String(p.text).includes('coverage'))));
     assert.ok(final.messages.some(m => m.parts.some(p => p.type === 'reasoning' && String(p.text).includes('supplied evidence'))));
     assert.ok(renderSession(final).includes('Download session JSON'));

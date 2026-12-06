@@ -5,6 +5,10 @@ Reviewed [aaaaaaaaaaaa](https://github.com/srl-labs/containerlab/commit/aaaaaaaa
 
 **Partial review. The findings below do not cover all changes.**
 
+### TL;DR
+
+This example PR consolidates runtime lookups during lab setup. It adds coverage for topologies with more than one node.
+
 | Finding | Location |
 | --- | --- |
 | **P0 - Example finding at P0** | [core/lab.go:1-1](https://github.com/srl-labs/containerlab/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/core/lab.go#L1-L1) |

@@ -12,7 +12,7 @@ The Caller workflow receives `issue_comment` events. The Bot workflow checks a s
 
 - Run the full review in the repository's existing Actions workflow.
 - Keep the browser's suggestions, request parser, and model resolution aligned with the deployed Bot workflow.
-- Publish each finding at a verified diff location or make its evidence available through a commit permalink.
+- Show the PR TL;DR and findings with verified source links in one conversation comment.
 - Make the effect of the revised Pi instructions measurable on the same recorded inputs.
 
 **Non-Goals**
@@ -81,17 +81,13 @@ Show `review` and `help` after the handle. Suggest `model=` after `review`. Filt
 
 Saved replies provide reusable text. A content script supports the requested filtered choices and keyboard interaction inside the comment box.
 
-### Publish trusted findings at verified diff lines
+### Publish the TL;DR and findings together
 
-Keep the status comment as the conversation report, with the finding table, stable source links, coverage, and session link when available. Derive inline bodies from those same validated findings. Use the existing safe formatter for severity, problem, trigger, impact, and correction. The advisory review body links back to the full report. The status comment links to the GitHub review. [Example advisory review](https://github.com/srl-labs/containerlab/pull/3660#pullrequestreview-6181583064)
+Pi includes a short prose summary in each range result. The runner stores the latest accepted summary with validated progress and supplies it to the next range as data. This lets the final summary reflect changes across diff ranges and compaction. A range without a summary retains its valid findings and records incomplete coverage.
 
-The Publish job reads GitHub's PR file patches while the current head and base match the recorded commits. Check the commits again after reading the patches. Match each validated finding to a changed line in an actual diff hunk. Use the GitHub patch path and `RIGHT` for additions or `LEFT` for deletions. Use the previous filename to check base-side evidence for a rename. If a location spans hunks, use a verified changed line inside the finding's range. Preserve the full range in its source link. [GitHub review comment anchors](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request)
+Publish the result by updating the original bot-owned status comment. The TL;DR appears above the priority table and collapsed finding details. Each finding uses a verified line link at the recorded head or merge base. Preserve stale and partial notices, report limits, and the session link. The session export shows the same summary and findings.
 
-Submit one GitHub review with `event: COMMENT`, `commit_id` set to the recorded head, and the validated inline comments. For stale comparisons, missing patches, and rejected anchors, use the conversation report with immutable commit links. If GitHub declines inline publication, show that status in the report. Preserve the existing report limits and partial-coverage notices. [Create a GitHub review](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
-
-Keep workflow concurrency keyed by repository ID and trigger comment ID. Include those identifiers and the reviewed SHA in a hidden review marker. Find an existing review from the verified author before a create or after an ambiguous response. Reuse its ID and link. If recovery cannot confirm the write outcome, publish the summary and report the inline uncertainty. This prevents a blind second create.
-
-The status comment can show evidence anywhere in the recorded source. A native inline thread gives maintainers a place to discuss a finding in Files changed.
+Keep workflow concurrency keyed by repository ID and trigger comment ID. Reruns recover the same status comment and read earlier request markers. The conversation comment is the sole GitHub destination for findings.
 
 ### Tune and evaluate the Pi policy
 
@@ -111,7 +107,7 @@ Compare the current and revised policy through the same Pi build, exact model, r
 ## Migration Plan
 
 1. Prepare the machine account, numeric ID, avatar, and scoped repository token. Preserve the existing App credentials for rollback and active runs.
-2. Verify a pinned ToFaRev build in a controlled repository. Exercise authorization, model selection, live completion, inline review, stale results, and publication recovery.
+2. Verify a pinned ToFaRev build in a controlled repository. Exercise authorization, model selection, live completion, the conversation report, stale results, and publication recovery.
 3. Generate the Containerlab Caller workflow for the verified full SHA. Preserve its configured allowlist, repository IDs, and session settings. Install the update through Containerlab's normal default-branch review process.
 4. Publish rollout instructions for the local Chrome extension. Confirm the deployment resolves `model=glm` and a version-specific alias as shown in the menu.
 5. To roll back, restore the previous Caller workflow, its SHA pin, and its App inputs. The extension follows the restored pin and hides suggestions if that revision lacks the registry.

@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderInlineFinding, renderReport, renderSessionReview, formatInlineCode, prose, diagram, sourceLink } from '../src/report.js';
-import { diffAnchor } from '../src/inline-review.js';
+import { renderReport, renderSessionReview, formatInlineCode, prose, diagram, sourceLink } from '../src/report.js';
 import { ResultSchema, validateLocations, type Finding, type Manifest } from '../src/types.js';
 import { FOOTER } from '../src/requests.js';
 
@@ -12,30 +11,6 @@ export const finding: Finding = { priority: 'P2', title: 'Repeated runtime query
 export const manifest: Manifest = { version: 1, head: r.head, base: r.base, mergeBase: r.mergeBase, changed: [], incomplete: false, notes: [],
   files: [{ revision: 'head', path: finding.location.path, lines: 5, bytes: 100 }, { revision: 'base', path: 'removed.go', lines: 3, bytes: 30 }] };
 
-test('only changed lines in complete patches can anchor inline review comments', () => {
-  const files = [
-    { filename: 'é new.go', previous_filename: 'old.go', status: 'renamed', patch: '@@ -1,3 +1,3 @@\n same\n-old\n+new\n end' },
-    { filename: 'removed.go', status: 'removed', patch: '@@ -1 +0,0 @@\n-gone' },
-    { filename: 'added.go', status: 'added', patch: '@@ -0,0 +1 @@\n+new\n\\ No newline at end of file' },
-    { filename: 'truncated.go', status: 'added', patch: '@@ -0,0 +1,2 @@\n+incomplete' },
-    { filename: 'missing.go', status: 'modified' },
-  ];
-  assert.deepEqual(diffAnchor({ revision: 'head', path: 'é new.go', start: 1, end: 3 }, files), { path: 'é new.go', side: 'RIGHT', line: 2 });
-  assert.deepEqual(diffAnchor({ revision: 'base', path: 'old.go', start: 2, end: 2 }, files), { path: 'é new.go', side: 'LEFT', line: 2 });
-  assert.deepEqual(diffAnchor({ revision: 'base', path: 'removed.go', start: 1, end: 1 }, files), { path: 'removed.go', side: 'LEFT', line: 1 });
-  assert.deepEqual(diffAnchor({ revision: 'head', path: 'added.go', start: 1, end: 1 }, files), { path: 'added.go', side: 'RIGHT', line: 1 });
-  for (const name of ['é new.go', 'old.go', 'missing.go', 'truncated.go', 'removed.go']) {
-    assert.equal(diffAnchor({ revision: 'head', path: name, start: 1, end: 1 }, files), undefined, name);
-  }
-});
-
-test('inline formatting preserves severity and evidence while escaping model text', () => {
-  const inline = renderInlineFinding(r, { ...finding, problem: '@hellt <script> [link](https://evil.example)' });
-  assert.match(inline, /\*\*P2 - Repeated runtime query per node\*\*/);
-  for (const label of ['Problem', 'Trigger', 'Impact', 'Suggested correction']) assert.ok(inline.includes(`**${label}:**`));
-  assert.ok(inline.includes('&#64;hellt') && !inline.includes('<script>') && !inline.includes('](https://evil'));
-  assert.match(inline, /\/blob\/a{40}\/nodes\/%C3%A9%20space.go#L2-L3/);
-});
 test('review conditions preserve failure reasons ahead of a large snapshot warning list', () => {
   const warnings = Array.from({ length: 100 }, (_, i) => `Skipped unrelated image ${i}`);
   const { body, request } = renderReport(r, null, { ...manifest, notes: warnings }, { notes: ['Inference request byte limit exceeded.'] });
@@ -58,8 +33,11 @@ test('finding schema and immutable links reject invalid locations and metadata i
 });
 test('table and details match, sort P0 to P4, and always include footer', () => {
   const findings = ['P4', 'P2', 'P0', 'P3', 'P1'].map(priority => ({ ...finding, priority }));
-  const result = ResultSchema.parse({ version: 1, findings, coverage: { complete: true, notes: [] } });
+  const summary = 'The PR stages runtime queries before deploying nodes. It adds a regression test for duplicate queries.';
+  const result = ResultSchema.parse({ version: 1, findings, summary, coverage: { complete: true, notes: [] } });
   const { body } = renderReport(r, result, manifest);
+  assert.match(body, /### TL;DR/);
+  assert.ok(body.includes(summary) && body.indexOf(summary) < body.indexOf('| Finding |'));
   assert.ok(body.indexOf('| **P0') < body.indexOf('| **P1'));
   assert.equal((body.match(/<details>/g) ?? []).length, 6);
   assert.equal((body.match(/<summary>P\d - Repeated/g) ?? []).length, 5);
@@ -70,6 +48,7 @@ test('table and details match, sort P0 to P4, and always include footer', () => 
   assert.ok(body.indexOf('<summary>review conditions</summary>') < body.indexOf('Source inspection only'));
   assert.ok(body.endsWith(FOOTER));
   const empty = renderReport(r, { ...result, findings: [] }, manifest).body;
+  assert.ok(empty.includes(summary));
   assert.match(empty, /No actionable findings/); assert.ok(!empty.includes('| Finding |'));
   assert.ok(!empty.includes('## Detailed findings:'));
   for (const variant of [renderReport(r, null, manifest), renderReport(r, result, { ...manifest, incomplete: true }),
@@ -110,12 +89,15 @@ test('restricted Mermaid grammar supports useful diagrams and rejects executable
 
 test('hostile fields stay literal, reserved Mermaid words are rejected and metadata respects small byte budgets', () => {
   const hostile = '<script> @hellt | ```mermaid [evil](https://evil.example)';
-  const result = ResultSchema.parse({ version: 1, findings: [{ ...finding, title: hostile, problem: hostile, suggestion: hostile }], coverage: { complete: true, notes: [] } });
+  const result = ResultSchema.parse({ version: 1, summary: hostile, findings: [{ ...finding, title: hostile, problem: hostile, suggestion: hostile }], coverage: { complete: true, notes: [] } });
   const normal = renderReport(r, result, manifest).body;
+  const intro = normal.slice(normal.indexOf('### TL;DR'), normal.indexOf('| Finding |'));
+  assert.match(intro, /&#60;script&#62;.*&#64;hellt/);
+  assert.doesNotMatch(intro, /<script>|@hellt|\]\(https:\/\/evil/);
   assert.match(normal, /&#60;script&#62;/); assert.match(normal, /&#64;hellt/); assert.match(normal, /&#96;&#96;&#96;/);
   assert.ok(!normal.includes('](https://evil')); assert.equal((normal.match(/<details>/g) ?? []).length, 2);
   assert.equal(diagram('flowchart TD\nend["End"]\nA["A"]\nA --> end'), null);
-  const limited = renderReport(r, result, manifest, { maxBytes: 4000, notes: Array.from({ length: 10 }, (_, i) => `${i}${'&'.repeat(2000)}`) });
+  const limited = renderReport(r, { ...result, summary: '&'.repeat(600) }, manifest, { maxBytes: 4000, notes: Array.from({ length: 10 }, (_, i) => `${i}${'&'.repeat(2000)}`) });
   assert.ok(Buffer.byteLength(limited.body) <= 4000); assert.ok(limited.body.endsWith(FOOTER)); assert.match(limited.body, /additional coverage limitations/);
 });
 

@@ -8,6 +8,7 @@ import { review } from '../src/review.js';
 import { digest } from '../src/digest.js';
 import { evaluationSource, cases } from '../src/evaluation.js';
 import { item, promptText } from './digest.test.js';
+import { REVIEW_SUMMARY } from './fake-inference.js';
 
 const catalog = [
   { id: 'zai-org/GLM-5.3', created: 1789085803, context_length: 1_048_576, max_output_tokens: 55_000 }, { id: 'zai-org/GLM-5.3-Flash', created: 1789524983 },
@@ -27,7 +28,7 @@ test('a requested model is resolved, the only model the proxy forwards, and repo
       const body = JSON.parse(String(init.body));
       seen.push(body.model);
       assert.equal(body.max_tokens, 55_000);
-      return sse(JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }));
+      return sse(JSON.stringify({ version: 1, findings: [], summary: REVIEW_SUMMARY, coverage: { complete: true, notes: [] } }));
     }) as typeof fetch });
     assert.equal(out.failed, false, JSON.stringify(out));
     assert.equal(out.model, 'zai-org/GLM-5.3');
@@ -45,7 +46,7 @@ test('a requested model is resolved, the only model the proxy forwards, and repo
     ] as const) {
       const selected = await review(dir, config(settings), { key: 'fake', catalog, ...selectors, transport: (async (_u: string, init: RequestInit) => {
         assert.equal(JSON.parse(String(init.body)).model, expected);
-        return sse(JSON.stringify({ version: 1, findings: [], coverage: { complete: true, notes: [] } }));
+        return sse(JSON.stringify({ version: 1, findings: [], summary: REVIEW_SUMMARY, coverage: { complete: true, notes: [] } }));
       }) as typeof fetch });
       assert.equal(selected.failed, false, JSON.stringify(selected));
       assert.equal(selected.model, expected);
