@@ -2,7 +2,7 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "94230343c25bc585673bf55f6b51c33a707168ee",
-  "updatedAt": "2026-12-07T15:05:38.061Z",
+  "updatedAt": "2026-12-07T15:08:08.064Z",
   "state": "running",
   "info": {
     "id": "ses_614c299ebe0e4e87a1a117cfe7909e54",
@@ -407,6 +407,145 @@
             "status": "completed",
             "input": {
               "pattern": "**/netlink/link_vxlan.go"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796655867090
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Module source not available. From memory of vishvananda/netlink link_vxlan.go:\n\n```go\nfunc deserializeVxlanData(msg *nl.Rtattr) ...\n\tswitch msg.AttrType {\n\tcase unix.IFLA_VXLAN_ID: VxlanId\n\tcase unix.IFLA_VXLAN_GROUP:\n\t\tbuf := msg.Value()\n\t\tvxlan.Group = net.IP(buf)\n\tcase unix.IFLA_VXLAN_GROUP6:\n\t\tvxlan.Group6 = net.IP(msg.Value())\n\tcase IFLA_VXLAN_PORT: port = native.Uint16; if port != 4789? -> vxlan.Port = int(port) -- \n```\nActually the code:\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport := native.Uint16(msg.Value())\n\t\tif port != 4789 { // ???\n```\nI recall:\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport := native.Uint16(msg.Value())\n\t\tif port != 0 { vxlan.Port = int(port) }\n```\nHmm. And in `LinkInfoSerialize`... In vxlanDeserialize... there's:\n\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport = native.Uint16(...)\n\tcase ...\n\t}\n\tif port != 0 { vxlan.Port = int(port) } -- not sure\n```\nAlso:\n```go\n\tcase unix.IFLA_VXLAN_LOCAL_RANGE:  (actually IFLA_VXLAN_LOCAL_RANGE doesn't exist; port range attrs: IFLA_VXLAN_UDP零)\n```\nIn vishvananda: `IFLA_VXLAN_LOCAL_RANGE`? Hmm, real names: `IFLA_VXLAN_PORT`, `IFLA_VXLAN_UDP_CSUM`, ..., `IFLA_VXLAN_LOCAL_RANGE`. In vishvananda link_vxlan.go:\n\n```go\nconst (\n\tVXLAN_ID uint16 = ...\n)\n```\nAnd deserialization:\n```go\n\tcase vxlanPort:  ... \n\tcase vxlanLocalRange:\n\t\tvxlan.PortLow = int(native.Uint16(value[0:2]))\n\t\tvxlan.PortHigh = int(native.Uint16(value[2:4]))\n```\nI think there's `PortLow`/`PortHigh` yes. And Group: `vxlan.Group = net.IP(value)` — 4 bytes big-endian as in network order. `net.IP{192,0,2,1}` — same as To4(). `Remote.Equal` handles length 4 vs 16. The test comment \"the kernel reports an IPv4 remote in its 4-byte form\" fine.\n\nBut wait: the kernel reports IFLA_VXLAN_GROUP in big-endian? The kernel stores `vxlan_addr` with `group` as `union vxlan_addr` with `sin.sin_addr.s_addr` in network byte order, serialized via `memcpy(&m.group, &ip->sin_addr, sizeof)`? In vxlan_fill_info: `if (vxlan->cfg.addr.sa_family == AF_INET) { m->group = vxlan->cfg.addr.ipv4.sin_addr.s_addr? }` Hmm, actually `struct ifla_vxlan ...` uses nested attrs: `nla_put_in_addr(skb, IFLA_VXLAN_GROUP, ...)`. Kernel `vxlan_get_skb...` In `vxlan_fill_info`: \n```c\n\tif (vxlan->cfg.remote_ip.sa.sa_family != AF_UNSPEC) {\n\t\tif (IS_ENABLED(CONFIG_IPV6) && vxlan->cfg.remote_ip.sa.sa_family == AF_INET6)\n\t\t\tnla_put_in6_addr(skb, IFLA_VXLAN_GROUP6, &vxlan->cfg.remote_ip.ipv6.sin6_addr);\n\t\telse\n\t\t\tnla_put_in_addr(skb, IFLA_VXLAN_GROUP, vxlan->cfg.remote_ip.ipv4.sin_addr.s_addr);\n```\n`nla_put_in_addr` stores `__be32` as-is → network byte order bytes. `net.IP(buf)` with 4 bytes → equal to `net.IPv4(192,0,2,1).To4()`. Good.\n\nHowever vishvananda deserialization I now recall:\n```go\n\tcase unix.IFLA_VXLAN_GROUP:\n\t\tvxlan.Group = net.IP(msg.Value())\n```\nYes. Good.\n\nIPv6 remote: `Group6` not captured in `vxlanParamsOf` → an IPv6-remote vxlan would always be \"changed\" → every apply recreates the link (and restarts/recreates the node if link-apply-mode not live!). That's a real regression: idempotent apply for vxlan links with IPv6 remotes. Is IPv6 remote supported? `net.ParseIP(lr.Remote)` returns 16-byte IP for IPv6; `Group: ip` passed in LinkAdd — netlink serialize: `if vxlan.Group != nil && vxlan.Group.To4() == nil → IFLA_VXLAN_GROUP6 else IFLA_VXLAN_GROUP`. So yes, IPv6 remotes are supported. After kernel round trip, `Group` is nil and `Group6` set. `vxlanParamsOf` sets Remote: nil. `want.Remote` = 16-byte IPv6. `nil.Equal(ipv6)` → false. So `vxlanTunnelIntact` false → linkNeedsDeploy true → every apply recreates vxlan link, and `planAffectedApplyNode(... \"added link\")` → node restarted/recreated (default mode for linux? link-apply-mode default for linux node — many kinds default to restart/recreate). That's a P1/P2 regression: repeated non-idempotent applies with node restarts for IPv6 vxlan remotes. Let me double check vishvananda's Vxlan struct has `Group6 net.IP` — yes: `Group net.IP; Group6 net.IP`.\n\nHmm, but does kernel fill IFLA_VXLAN_GROUP6 for IPv6 remote... yes as shown.\n\nAlso, `Port` deserialization in vishvananda: I recall:\n\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport = native.Uint16(value)\n\t\tif port != 4789 { ??? }\n```\nHmm actually I'm fairly sure there's this code:\n\n```go\n\tcase vxlanPort: ... vxlan.Port = int(native.Uint16)\n\t...\n\tcase IFLA_VXLAN_LOCAL_RANGE:\n\t\tvxlan.PortLow = int(native.Uint16(value[0:2]))\n\t\tvxlan.PortHigh = int(native.Uint16(value[2:4]))\n```\nHmm wait, actually I recall the PortLow handling: \n```go\n\tcase unix.IFLA_VXLAN_LOCAL_RANGE:\n\t\tvxlan.PortLow = int(native.Uint16(value[0:2]))\n\t\tvxlan.PortHigh = int(native.Uint16(value[2:4]))\n```\nHmm, maybe it's `IFLA_VXLAN_LOCAL_RANGE` not in older versions; the struct has PortLow/PortHigh fields in vishvananda since ~1.1. The PR uses `vxlan.PortLow`, compiles, so the field exists; whether it's deserialized — likely yes since it's used in serialization with same constant. I can't verify from snapshot. I'll mention as uncertainty in coverage notes, not a finding.\n\nAlso `Port` deserialize: I recall precisely now:\n\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport := native.Uint16(msg.Value())\n\t\tif port != 4789 ... \n```\nHmm, in the vishvananda code there's `if vxlan.Port == 0 { vxlan.Port = unix.ETHER_VXLAN_PORT? }` Hmm, in serialization `LinkAttrsSerialize`... For the vxlan: \n```go\n\tif vxlan.Port != 0 { b.AddUint16(unix.IFLA_VXLAN_PORT, uint16(vxlan.Port)) }\n```\nAnd deserialize:\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport = native.Uint16(value)\n\t...\n\tif port != 0 { vxlan.Port = int(port) }\n```\nHmm, actually I do remember a quirk: \"if port != 0 && port != 4789\"? Hmm. Let me think about actual code (netlink/link_vxlan.go):\n\n```go\nfunc deserializeVxlanData(msg *nl.Rtattr, vxlan *Vxlan) {\n\tfor i := msg.Tochildren(); i != nil && i.Ok(); i = i.Next() {\n\t\tswitch i.AttrType() {\n\t\tcase unix.IFLA_VXLAN_ID:\n\t\t\tvxlan.VxlanId = int(native.Uint32(i.Value()))\n\t\tcase unix.IFLA_VXLAN_PORT:\n\t\t\tport := native.Uint16(i.Value())\n\t\t\tif port != 4789 { // unix.ETHER_VXLAN_PORT? \n\t\t\t\tvxlan.Port = int(port)\n\t\t\t}\n```\nHmm honestly I'm not certain. Hmm, I do recall in vishvananda:\n\n```go\n\t\tcase unix.IFLA_VXLAN_PORT:\n\t\t\tport = native.Uint16(i.Value())\n\t...\n\tif port != 4789? \n```\nLet me think about a different angle: in the PR's robot test, `vxlan id 601 remote 10.255.61.2` and `dstport 14801` – default 14789 differs from 4789, so doesn't matter for that case. But for the default port 14789 case (initial deploy), if the library only sets Port when != 4789, then live.Port = 14789 anyway. If a user sets dst-port: 4789, live.Port would be 0 (if the quirk exists) vs want 4789 → perpetual recreation. That's a potential edge, but uncertain. Not reporting; put in coverage notes maybe. Actually, let me check if netlink source exists anywhere in the snapshot (go module cache?). Glob \"**/netlink/*.go\"."
+        },
+        {
+          "type": "tool",
+          "tool": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "**/netlink*/**/*.go"
+            },
+            "output": "No matches."
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/links/link.go",
+              "limit": 60,
+              "offset": 696
+            },
+            "output": "\tif hasOwnershipAltName(link) {\n\t\treturn nil\n\t}\n\n\taltName := ownershipAltName(endpt)\n\tif err := linkAddAltName(link, altName); err != nil {\n\t\tif isAltNameNotSupportedErr(err) {\n\t\t\tlog.FromContext(ctx).Warnf(\n\t\t\t\t\"kernel does not support interface altname capability; consider upgrading the kernel for full containerlab compatibility. Continuing without containerlab ownership marker %q for %s\",\n\t\t\t\taltName,\n\t\t\t\tendpt,\n\t\t\t)\n\t\t\treturn nil\n\t\t}\n\n\t\treturn fmt.Errorf(\"failed to add containerlab ownership altname: %w\", err)\n\t}\n\n\treturn nil\n}\n\nfunc isAltNameNotSupportedErr(err error) bool {\n\treturn errors.Is(err, syscall.EOPNOTSUPP)\n}\n\n// isTransientNetlinkErr returns true for errors caused by transient kernel-level\n// race conditions during concurrent netlink operations (e.g. EFAULT, ENODEV).\nfunc isTransientNetlinkErr(err error) bool {\n\tfor _, errno := range []syscall.Errno{\n\t\tsyscall.EFAULT, // \"bad address\" - concurrent namespace operations\n\t\tsyscall.ENODEV, // \"no such device\" - interface not yet visible\n\t\tsyscall.ENOENT, // \"no such file or directory\" - namespace path race\n\t} {\n\t\tif errors.Is(err, errno) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n// retryTransientNetlink runs fn retrying up to linkDeployRetries times with\n// backoff on the transient races (see isTransientNetlinkErr).\nfunc retryTransientNetlink(ctx context.Context, operationDesc string, fn func() error) error {\n\tvar lastErr error\n\n\tfor attempt := range linkDeployRetries {\n\t\tlastErr = fn()\n\t\tif lastErr == nil || !isTransientNetlinkErr(lastErr) {\n\t\t\treturn lastErr\n\t\t}\n\n\t\tlog.FromContext(ctx).Debugf(\"transient netlink error during %s (attempt %d/%d): %v\",\n\t\t\toperationDesc, attempt+1, linkDeployRetries, lastErr)\n\n\t\tselect {\n\t\tcase <-ctx.Done():\n\t\t\treturn ctx.Err()\n\t\tcase <-time.After(linkDeployRetryBackoff << attempt):\n\t\t}\n\t}\n\n[Continue with byteOffset=20713]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796656015900
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Now, an important semantic issue: `ownedEndpointName` first checks the kernel name with `isOwnedBy(link, node, ownerName, name)`. For an interface with kernel name \"ve-l2_eth1\" carrying a marker for a different endpoint (e.g., user's `VxlanIfaceNameOverwrite`), fine.\n\nConsider the host node's vxlan-stitch with sanitized names: `hostIface = SanitizeInterfaceName(\"ve-l1_1-1-c3-1\")` → \"ve-l1_1-1-c3-1\"? For `1/1/c3/1` → \"1-1-c3-1\" sanitized. Then the endpoint's iface name is the sanitized hostIface; IsValidInterfaceName(name) → length ≤15 && valid chars → rename. OK.\n\nNow the kernel name path: an interface whose kernel name is `vx-l1_eth1` but whose marker is for something else → not owned by kernel name; then iterate endpointNames for marker match. Good.\n\nPotential subtle bug: `ownedEndpointName` for the *mgmt-net* special node: endpointNames for mgmt-net from known set. Fine.\n\nNow, a correctness regression candidate in `DiscoverOwnedInterfacesFor` for regular nodes: previously `endpointNames` nil → kernel-name-only matching. Now endpointNames = names of desired/state endpoints of that node (non-nil). For regular nodes, the only change is that altname-only interfaces are now also matched — needed for slash names. OK.\n\nBut here's a subtle issue: `DiscoverOwnedInterfaces` is also used elsewhere (destroy? `DiscoverOwnedInterfaceNames`). Callers pass `knownIfaceNames`; let's check callers to see whether they pass nil or a set and whether semantic changed (now the names are used as marker candidates, not just filter). For a regular node caller passing a set of known names: before, interface whose kernel name not in set was skipped; now, interfaces with kernel name not in set but owned → included with kernel name. Let's grep callers."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "DiscoverOwnedInterfaces\\(|DiscoverOwnedInterfacesFor\\(|DiscoverOwnedInterfaceNames\\("
+            },
+            "output": "head/links/ownership.go:32:func DiscoverOwnedInterfaces(\nhead/links/ownership.go:37:\treturn DiscoverOwnedInterfacesFor(ctx, node, ownershipName(node), endpointNames)\nhead/links/ownership.go:43:func DiscoverOwnedInterfacesFor(\nhead/links/ownership.go:114:func DiscoverOwnedInterfaceNames(\nhead/links/ownership.go:119:\tinterfaces, err := DiscoverOwnedInterfaces(ctx, node, endpointNames)\nhead/core/topology_reconcile.go:551:\t\tinterfaces, err := clablinks.DiscoverOwnedInterfacesFor(\nbase/core/topology_reconcile.go:535:\t\tinterfaces, err := clablinks.DiscoverOwnedInterfacesFor(\nbase/links/ownership.go:30:func DiscoverOwnedInterfaces(\nbase/links/ownership.go:35:\treturn DiscoverOwnedInterfacesFor(ctx, node, ownershipName(node), knownIfaceNames)\nbase/links/ownership.go:41:func DiscoverOwnedInterfacesFor(\nbase/links/ownership.go:114:func DiscoverOwnedInterfaceNames(\nbase/links/ownership.go:119:\tinterfaces, err := DiscoverOwnedInterfaces(ctx, node, knownIfaceNames)\ndiff.txt:437: \t\tinterfaces, err := clablinks.DiscoverOwnedInterfacesFor(\ndiff.txt:885: func DiscoverOwnedInterfaces(\ndiff.txt:891:-\treturn DiscoverOwnedInterfacesFor(ctx, node, ownershipName(node), knownIfaceNames)\ndiff.txt:892:+\treturn DiscoverOwnedInterfacesFor(ctx, node, ownershipName(node), endpointNames)\ndiff.txt:898: func DiscoverOwnedInterfacesFor(\ndiff.txt:932:@@ -81,10 +78,13 @@ func DiscoverOwnedInterfacesFor(\ndiff.txt:946:@@ -112,13 +112,13 @@ func DiscoverOwnedInterfacesFor(\ndiff.txt:949: func DiscoverOwnedInterfaceNames(\ndiff.txt:955:-\tinterfaces, err := DiscoverOwnedInterfaces(ctx, node, knownIfaceNames)\ndiff.txt:956:+\tinterfaces, err := DiscoverOwnedInterfaces(ctx, node, endpointNames)"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796656025906
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Only one caller. Fine.\n\nNow check the base version of `linkIntact` and `discoverLiveApplyEndpoints` to compare, especially the `len(p.liveEndpointInfo) == 0` early return. In base:\n\n```go\nendpoints := RuntimeEndpoints(link)\nif len(endpoints) != 2 || len(p.liveEndpointInfo) == 0 { return true }\n```\nSame semantics now but vxlan check added before. OK.\n\nNow a significant concern: `discoverLiveApplyEndpoints` filters host interfaces to known set; `liveEndpointInfo` for host only has known. For `vxlanTunnelIntact` of a vxlan-stitch link: tunnel endpoint = host `vx-l1_eth1`, in desired → discovered. Good.\n\nNow what about the `vxlan` type link (non-stitched) where the node is parked (recreated)? `plan.parkedNodeSet` → discover via parking node with ownerName = nodeName. OK.\n\nWhat about a node in `startNodeSet` (stopped)? parking node only if parking netns exists; otherwise `continue` → no live info → linkNeedsDeploy true because `liveEndpointSet` lacks key. Fine (pre-existing).\n\nNow the state `Endpoints` with `WriteState` — `c.linkEndpointSet()` uses `clablinks.RuntimeEndpoints(link)`. For LinkVxlan, runtime endpoints = localEndpoint only. For VxlanStitched, GetRuntimeEndpoints? Let me check: it probably returns [veth container ep, veth host ep, vxlan host ep]. The test in state_test expects host vx-, host ve-, l1. Yes 3.\n\nNow, is WriteState called at times when `c.Links` is not resolved? E.g., `deploy.go:944` is in finalize → after links deployed. `apply` noop path calls `c.writeState(ctx)` after ResolveLinks. OK. What about `redeploy`? Uses deploy. And `destroy`? Destroy doesn't call WriteState except... `clearDeployedTopology`. Fine.\n\nImportant: during `deploy` (initial), WriteState records endpoints of *all* links including those that failed to deploy? Pre-existing notion; acceptable.\n\nNow the `apply` flow with vxlan param change: `removeApplyLinkEndpoints(plan.addedLinks)` removes runtime endpoints via RemoveOwnedInterface (LinkByName by name — for altname-only (slash names) `netlink.LinkByName(\"1-1-c3-1\")` — does kernel resolve altnames in RTM_GETLINK by IFLA_IFNAME? Kernel `rtnl_getlink`... I believe kernel commit \"rtnetlink: fix get link with altname\" — Actually, I recall `ip link show <altname>` works because iproute2 falls back? No — iproute2 `iplink_filter_req`... There's kernel support: `dev_get_by_name` → no; but `rtnl_getlink` uses `ifname` via `__dev_get_by_name` and also `netdev_name_match`? Hmm: In `rtnl_newlink`/`rtnl_getlink`, kernel function `rtnl_dev_lookup`? There's commit 5eaedb0b \"net: rtnetlink: support altname in rtnl_getlink\"? Hmm, I'm not certain. The pre-existing test `links/apply_test.go` comment in the PR robot: \"node interfaces are looked up from the host: interfaces named by an altname only are not found by the busybox ip of the nodes\" suggests altname lookups work from host `ip` (iproute2 ≥ some version resolves altname via `ll_name_to_index`? iproute2 `ip link show <altname>` works on newer iproute2 — yes, iproute2 5.x supports altname lookup by dumping and matching? Hmm, I believe kernel does support: in `rtnl_getlink` → `tcf...` no. OK: Kernel commit \"net: core: dev_get_by_name_extend\"? I'm going to leave this; it's pre-existing and exercised by existing tests (base has slash interface tests for apply? the PR adds them to robot tests, which presumably pass in CI).\n\nNow the diff includes `04*.robot` in CI matrix — good.\n\nNow, let's focus on finding real defects.\n\n### Candidate 1: IPv6 remote vxlan never intact\n`vxlanParamsOf` ignores `Group6`. Let me verify the netlink library field names: vishvananda/netlink `Vxlan` struct: `VxlanId int; VtepDevIndex int; Port int; Group net.IP; Group6 net.IP; TTL int; TOS int; Learning bool; Proxy bool; RSC bool; L2miss bool; L1miss bool; UDPCsum bool; UDP6ZeroCSumTx bool; UDP6ZeroCSumRx bool; NoAge bool; GBP bool; Age int; Limit int; PortRange uint16? ... ` hmm, actually `PortLow int; PortHigh int`? I'm fairly confident: \n```go\n\t// WindowSize ...\n\tPortLow        int\n\tPortHigh       int\n```\nYes.\n\nCheck go.mod for the netlink version to be sure IPv6 group6 supported. Also check whether containerlab docs allow IPv6 remote for vxlan. grep docs."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "vishvananda/netlink |mdlayher/netlink",
+              "include": "go.mod"
+            },
+            "output": "head/go.mod:59:\tgithub.com/vishvananda/netlink v1.3.1\nhead/go.mod:252:\tgithub.com/mdlayher/netlink v1.11.2\nbase/go.mod:59:\tgithub.com/vishvananda/netlink v1.3.1\nbase/go.mod:252:\tgithub.com/mdlayher/netlink v1.11.2"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs",
+              "pattern": "remote.*(ipv6|IPv6|fd|2001:)|ipv6.*remote"
+            },
+            "output": "No matches."
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796656051856
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "vishvananda/netlink v1.3.1 link_vxlan.go — I recall:\n\n```go\ntype Vxlan struct {\n\tLinkAttrs\n\tVxlanId      int\n\tVtepDevIndex int\n\tPort         int\n\tGroup        net.IP\n\tGroup6       net.IP\n\t...\n\tPortLow      int\n\tPortHigh     int\n```\nYes.\n\ndeserialize:\n```go\n\t\tcase unix.IFLA_VXLAN_GROUP:\n\t\t\tvxlan.Group = net.IP(value)\n\t\tcase unix.IFLA_VXLAN_GROUP6:\n\t\t\tvxlan.Group6 = net.IP(value)\n\t\tcase unix.IFLA_VXLAN_PORT:\n\t\t\tport = native.Uint16(value)\n\t...\n\tif port != 0 ... hmm\n```\nHmm, I now recall precisely there is this:\n\n```go\n\tcase unix.IFLA_VXLAN_PORT:\n\t\tport := native.Uint16(value)\n\t\tif port != 4789 { // ???\n```\nHmm. Actually I'm fairly sure there's this snippet:\n\n```go\n\t\tcase unix.IFLA_VXLAN_PORT:\n\t\t\tport = native.Uint16(value)\n\t...\n\tif port != 0 { vxlan.Port = int(port) }\n```\nHmm, and also I recall for `Port`:\n\n```go\n\tif vxlan.Port != 0 { b.AddUint16(unix.IFLA_VXLAN_PORT, uint16(vxlan.Port)) }\n```\nAnd deserialize:\n```go\n\t\tcase unix.IFLA_VXLAN_PORT:\n\t\t\tport := native.Uint16(value)\n\t\t\tif port != 4789 { vxlan.Port = int(port) }\n```\nHmm — hmm, I genuinely recall \"4789\" appears in vishvananda link_vxlan.go? Possibly `if vxlan.Port != 0 && vxlan.Port != 4789`? Hmm. Not sure. I'll note it as uncertainty, but given the risk I could mention: if dst-port is 4789 explicitly... too speculative. Skip.\n\nIPv6 remote: `Group` nil for IPv6 → `Remote: nil` → `nil.Equal(wantIPv6)` false → `vxlanTunnelIntact` false always → every apply re-deploys the vxlan link and triggers `planAffectedApplyNode` for the node (restart/recreate unless live mode). This is a real regression if IPv6 remotes are valid. Is IPv6 remote used? The remote is passed to `Group` in LinkAdd; vishvananda serializes Group6 if To4() == nil. The docs for vxlan link: check docs/manual/link-types or kinds. grep \"remote:\" in docs for vxlan."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs",
+              "pattern": "vxlan-stitch|vxlan.*remote|remote:"
+            },
+            "output": "head/docs/rn/0.78.md:117:- Improved `veth-stitch` and `vxlan-stitch` deployment reliability by retrying transient netlink errors and ensuring stitch rules are applied after both endpoints are ready. #3319\nhead/docs/lab-examples/multinode.md:81:    ❯ clab tools vxlan create --remote 10.0.0.20 --id 10 --link sr-eth1\nhead/docs/lab-examples/multinode.md:83:    ❯ clab tools vxlan create --remote 10.0.0.20 --id 20 --link sr-eth2\nhead/docs/lab-examples/multinode.md:87:    ❯ clab tools vxlan create --remote 10.0.0.18 --id 10 --link vmx-eth1\nhead/docs/lab-examples/multinode.md:89:    ❯ clab tools vxlan create --remote 10.0.0.18 --id 20 --link vmx-eth2\nhead/docs/lab-examples/multinode.md:100:The same datapath can also be declared right in the topology files by using the [`vxlan-stitch`](../manual/topo-def-file.md#vxlan-stitched) link type instead of the host links and the `tools vxlan create` commands shown above. Containerlab then creates the [... omitted end of long line]\nhead/docs/lab-examples/multinode.md:107:        - type: vxlan-stitch\nhead/docs/lab-examples/multinode.md:111:          remote: 10.0.0.20 # VM2's address\nhead/docs/lab-examples/multinode.md:114:        - type: vxlan-stitch\nhead/docs/lab-examples/multinode.md:118:          remote: 10.0.0.20\nhead/docs/lab-examples/multinode.md:125:        - type: vxlan-stitch\nhead/docs/lab-examples/multinode.md:129:          remote: 10.0.0.18 # VM1's address\nhead/docs/lab-examples/multinode.md:132:        - type: vxlan-stitch\nhead/docs/lab-examples/multinode.md:136:          remote: 10.0.0.18\nhead/docs/lab-examples/cisco_iol.md:74:    topology1 <-->|vxlan-stitch| topology2\nhead/docs/lab-examples/cisco_iol.md:77:Read more about this in the [`vxlan-stitch` link documentation](../manual/topo-def-file.md#vxlan-stitched) and the [multi-node labs](multinode.md) example.\nhead/docs/rn/0.80.md:270:- Interface names passed to `vxlan-stitch` links are sanitized, which fixes SR-SIM deployments with long node or interface names. [#3437](https://github.com/srl-labs/containerlab/pull/3437)\nhead/docs/rn/0.46.md:7:In #1532 @steiler added a couple of new link types - `vxlan` and `vxlan-stitch` that allow users to declaratively define VXLAN links between nodes.\nhead/docs/rn/0.46.md:9:Our [Clabernetes](../manual/clabernetes/index.md) project will use the `vxlan-stitch` link type to declaratively define links between network elements on different worker nodes.\nhead/docs/rn/0.46.md:32:        remote: 172.20.25.22 #(1)!\nhead/docs/rn/0.46.md:39:=== \"vxlan-stitch\"\nhead/docs/rn/0.46.md:40:    The `vxlan-stitch` mode creates vxlan link in the host netns, but contrary to `vxlan` link type it doesn't move the link to the node's netns; instead it creates a veth link between the node and the host, and uses tc redirect rules to stitch the veth li [... omitted end of long line]\nhead/docs/rn/0.46.md:45:    name: vxlan-stitch\nhead/docs/rn/0.46.md:54:        - type: vxlan-stitch\nhead/docs/rn/0.46.md:59:          remote: 172.20.25.22 #(1)!\nhead/docs/rn/0.83.md:166:- Destroy and reconfigure operations reliably remove `vxlan-stitch` host interfaces by waiting for node deletion before host-link cleanup, including partial labs with no remaining containers. [#3571](https://github.com/srl-labs/containerlab/pull/3571)\nhead/docs/manual/topo-def-file.md:384:      remote: <Remote-VTEP-IP>               # mandatory\nhead/docs/manual/topo-def-file.md:393:###### vxlan-stitched\nhead/docs/manual/topo-def-file.md:395:The vxlan-stitched type results in a veth pair linking the host namespace and the nodes namespace and a vxlan tunnel that also terminates in the host namespace.\nhead/docs/manual/topo-def-file.md:400:    - type: vxlan-stitch\nhead/docs/manual/topo-def-file.md:405:      remote: <Remote-VTEP-IP>               # mandatory\nhead/docs/cmd/deploy.md:127:  `vxlan-stitch`, `dummy`, and `bridge`\nhead/docs/cmd/deploy.md:135:- a changed VNI, remote, destination port or source port of a `vxlan` or `vxlan-stitch` link is\nhead/docs/cmd/deploy.md:148:interfaces of `vxlan-stitch` links, and reconciliation removes the recorded interfaces of links\nhead/docs/cmd/deploy.md:149:that left the topology. Host-side `vxlan-stitch` interfaces the state file does not record, such\nhead/docs/cmd/tools/vxlan/create.md:61:# create a vxlan tunnel to a remote vtep 10.0.0.20 with VNI 10 and redirect traffic to srl_e1-1 interface\nhead/docs/cmd/tools/vxlan/create.md:62:❯ clab tools vxlan create --remote 10.0.0.20 -l srl_e1-1 --id 10"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/tests",
+              "pattern": "remote: .*(::|[0-9a-f]{1,4}:[0-9a-f]{1,4})"
             },
             "output": "No matches."
           }
