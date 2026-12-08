@@ -2,7 +2,7 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "fddd4c47c4d3136a12da51e4564c3c52291b2a39",
-  "updatedAt": "2026-12-08T18:04:45.824Z",
+  "updatedAt": "2026-12-08T18:07:15.826Z",
   "state": "running",
   "info": {
     "id": "ses_5f823a80b40a461f8e8d2751f6d6808e",
@@ -1555,6 +1555,190 @@
               "path": "head/core/topology_reconcile.go"
             },
             "output": "}\n\nfunc (c *CLab) planAffectedApplyNode(\n\tctx context.Context,\n\tplan *applyPlan,\n\tnodeName string,\n\tchange string,\n) {\n\tif nodeName == \"\" {\n\t\treturn\n\t}\n\tif _, planned := plan.linkRestartNodeSet[nodeName]; planned {\n\t\treturn\n\t}\n\tif _, planned := plan.recreatedNodeSet[nodeName]; planned {\n\t\treturn\n\t}\n\n\tnode, exists := c.Nodes[nodeName]\n\tif !exists {\n\t\treturn\n\t}\n\tif plan.isExternallyManaged(nodeName) {\n\t\tlog.FromContext(ctx).Info(\n\t\t\t\"Applying link change without node lifecycle action\",\n\t\t\t\"node\", nodeName,\n\t\t\t\"change\", change,\n\t\t\t\"externally-managed\", true,\n\t\t)\n\t\treturn\n\t}\n\n\toverridden := clabnodes.LinkApplyModeOverrideForNode(ctx, node) != \"\"\n\n\tswitch clabnodes.LinkApplyModeForNode(ctx, node) {\n\tcase clabnodes.LinkApplyModeLive:\n\t\tlog.FromContext(ctx).Info(\n\t\t\t\"Applying link change without node lifecycle action\",\n\t\t\t\"node\",\n\t\t\tnodeName,\n\t\t\t\"change\",\n\t\t\tchange,\n\t\t)\n\tcase clabnodes.LinkApplyModeRestart:\n\t\tplan.linkRestartNodeSet[nodeName] = struct{}{}\n\t\tplan.nodeChangeReasons[nodeName] = change\n\t\tlog.FromContext(ctx).Info(\n\t\t\t\"Node will be restarted to apply link change\",\n\t\t\t\"node\",\n\t\t\tnodeName,\n\t\t\t\"change\",\n\t\t\tchange,\n\t\t)\n\tcase clabnodes.LinkApplyModeRecreate:\n\t\tplan.recreatedNodeSet[nodeName] = struct{}{}\n\t\tdelete(plan.restartNodeSet, nodeName)\n\t\tdelete(plan.linkRestartNodeSet, nodeName)\n\t\tplan.nodeChangeReasons[nodeName] = change\n\n\t\tif overridden {\n\n[Continue with byteOffset=18708]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753071045
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "OK. I've traced the main paths. Let me look at `LinkApplyModeForNode` — uses node's `LinkApplyMode` or a topology override; cvsr → Recreate ✓ (test added).\n\nNow let's examine `docs/manual/kinds/nokia_cvsr.md` statement \"Link changes to a running `nokia_cvsr` node recreate the node.\" ✓.\n\nNow — one potential real issue: In apply, for a cVSR link change, `LinkApplyModeRecreate` → park → delete → deploy → restore. `deleteApplyNodes` deletes containers (both). But wait — the parking: `ParkEndpoints` moves the veths from the holder's namespace to the parking netns. The *peer* ends stay in the peer nodes. Then the holder is deleted — when a netns is destroyed, any remaining links in it are deleted; parked ones are safe ✓. Then re-deploy: `deployNode` → `Deploy` → holder created & started → `restoreRecreatedNodes` → `RestoreEndpoints` → `DiscoverOwnedEndpoints(parking, original)` → lists parking links owned by \"v1\" ✓ → moves to the node (holder) ✓. Then `deployLinks(addedLinks, deployNodeNames)` → new links deployed into holder → `PostDeployEndpoints` → `startStagedCVSR` ✓.\n\nHmm, but a subtle issue: the *order* of `restoreRecreatedNodes` (restores eth1, eth2 with their original names) and the new links deployment: the new link endpoint for `1/1/3` → `eth3` → `AddLinkToContainer` → no conflict ✓. But what if a new link is inserted in the middle (e.g., topology adds `1/1/2` and shifts `1/1/3`→`eth3` becoming `eth3`... wait: previously `1/1/1`→eth1, `1/1/3`→? Not allowed (contiguous). Adding `1/1/2` between: old `1/1/3`... hmm, since contiguous is required, adding a port means adding at the end: `eth1, eth2` → add `1/1/3` → `eth3`. But what about adding an MDA (changing `components`)? Config change → recreate anyway (nodeDiffs). OK.\n\nBut what about the mapping: old topology `1/1/1` (eth1) and `1/1/2` (eth2); new topology removes `1/1/1` and keeps `1/1/2` → now `1/1/2` maps to `eth1`! The restored parked link for `1/1/2` is named `eth2` in the parking netns (the Linux name), with ownership altname `v1/1/1/2`. Restore moves it to the holder as `eth2`; the new topology expects `eth1` for `1/1/2`. Then `startStagedCVSR` checks `LinkByName(\"eth1\")` → fails: \"cVSR cannot start before eth1 is attached\". Hmm! Is this a realistic scenario? Removing the first port while keeping the second. Apply: `staleEndpoints` (removed `1/1/1`) → `deleteApplyEndpoints`; `1/1/2` is unchanged → its endpoint is not stale and not a new link... but the node is recreated because a link was removed (Recreate mode). The node's endpoints in the new CLab: `1/1/2` → mapped `eth1` (new mapping). The parked endpoint objects: `p.GetEndpoints()` — the parking node's endpoints come from the *old* node object (old CLab), with iface names `eth1`, `eth2`. Hmm, wait — `parkRecreatedNodes` runs on `c.Nodes` (the NEW CLab's nodes!). `node.ParkEndpoints(ctx)` → `DefaultNode.ParkEndpoints` → `CreateOrGetNamedNetNS(parking)` → `ParkingNode.CaptureFrom(ctx, d.OverwriteNode)` → `captureCandidates(ctx, src=new node)` → `listOwnedInterfaceNames` in the holder's namespace → links tagged `v1/1/1/1` and `v1/1/1/2` → both captured, as `NewRuntimeEndpoint` (not tracked by name? tracked = new node's endpoints: `eth1` (for 1/1/2) and ... the new node has only `1/1/2`→`eth1`. So `tracked[\"eth1\"]` exists → for the link `eth1` (old 1/1/1), `ep = tracked[\"eth1\"]` — WRONG association: the old `eth1` link (which is being removed) gets associated with the new endpoint `eth1` which represents `1/1/2`. Then the `eth2` link (old `1/1/2`) becomes a `NewRuntimeEndpoint(src, \"eth2\")`.\n\nHmm wait, is this the base behavior too? `captureCandidates` uses names, not ownership. This is a pre-existing design limitation for Recreate mode generally (vrnetlab kinds have the same eth numbering: removing eth1 while keeping eth2 shifts names). So the general apply design for Recreate nodes with name-shifting already has this issue; not introduced by this PR. But the cVSR's positional mapping makes the scenario... same as vrnetlab (`eth1..ethN` positional). Pre-existing; skip.\n\nOK, now let me also consider `vsrDataInterfaces` requiring contiguity — this means that in the above scenario the new topology is valid (eth1 only), and the restored `eth2` would be an extra link in the holder namespace — `startStagedCVSR` only checks presence, not absence. Then the cVSR attaches `eth1, eth2` positionally... `values.cfg` lists `eth1` only. Whatever; pre-existing class.\n\nLet me now spend remaining effort on verifying a couple of concrete claims for findings I might raise:\n\nFinding candidates:\n1. (P3/P4) Schema descriptions for `config-mode` and `gen-component-config` not updated for `nokia_cvsr`. Let me check line 549-556 context: these are the top-level property descriptions. The cvsr kind-specific config accepts `config-mode` (enum model-driven) and `gen-component-config`. The descriptions say \"(nokia_srsim and nokia_sros kinds)\" / \"(nokia_srsim kind)\". Minor doc staleness → P4.\n\n2. (P4) Release notes: no `docs/rn/` entry for the new kind. Since 0.83 is dated/released, a new kind would need an RN entry in the next version's notes. Let me check whether 0.83 is in mkdocs nav and whether the repo's current version is 0.83 (e.g., `README` or `Makefile`?). Not needed; I'll mention in coverage notes.\n\n3. Potential P3: `cvsrBeforeStart` → `n.RestoreEndpoints(ctx)` then `DefaultNode.Start` → `d.RestoreEndpoints(ctx)` again — double restore; is `RestoreEndpoints` idempotent? After the first restore, the parking netns still exists (named netns persists) but has no links → second call discovers nothing ✓ idempotent but double work. Hmm, wait. Actually is it? Let me check `DefaultNode.RestoreEndpoints` — it might return an error if the parking netns doesn't exist... Let me read it."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/nodes/default_node.go",
+              "pattern": "func \\(d \\*DefaultNode\\) (RestoreEndpoints|ParkEndpoints)"
+            },
+            "output": "head/nodes/default_node.go:1221:func (d *DefaultNode) ParkEndpoints(ctx context.Context) error {\nhead/nodes/default_node.go:1259:func (d *DefaultNode) RestoreEndpoints(ctx context.Context) error {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753112250
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 95,
+              "offset": 1221,
+              "path": "head/nodes/default_node.go"
+            },
+            "output": "func (d *DefaultNode) ParkEndpoints(ctx context.Context) error {\n\tparkPath, err := clabutils.CreateOrGetNamedNetNS(d.parkingNetNSName())\n\tif err != nil {\n\t\treturn fmt.Errorf(\"failed to create parking netns for node %q: %w\", d.Cfg.ShortName, err)\n\t}\n\t// Reuse the parking node retained by a failed restore so it keeps the parked endpoints.\n\tparkingNode := d.parkingNode\n\treused := parkingNode != nil\n\tif !reused {\n\t\tparkingNode = clablinks.NewParkingNode(d.Cfg.LongName, parkPath)\n\t}\n\n\tif err := parkingNode.CaptureFrom(ctx, d); err != nil {\n\t\tif !reused {\n\t\t\t_ = d.cleanupParkingNetNS()\n\t\t}\n\t\treturn err\n\t}\n\n\tif err := parkingNode.RepointSymlink(); err != nil {\n\t\trepointErr := fmt.Errorf(\"failed to repoint symlink for node %q: %w\", d.Cfg.ShortName, err)\n\t\tif _, restoreErr := parkingNode.RestoreTo(ctx, d); restoreErr != nil {\n\t\t\t// Keep the parking netns and its endpoints so a later restore can recover them.\n\t\t\td.parkingNode = parkingNode\n\t\t\treturn errors.Join(repointErr, restoreErr)\n\t\t}\n\t\td.parkingNode = nil\n\t\tif cleanupErr := d.cleanupParkingNetNS(); cleanupErr != nil {\n\t\t\treturn errors.Join(repointErr, cleanupErr)\n\t\t}\n\t\treturn repointErr\n\t}\n\td.parkingNode = parkingNode\n\n\treturn nil\n}\n\n// RestoreEndpoints tries to get the parking node to unpark its interfaces.\nfunc (d *DefaultNode) RestoreEndpoints(ctx context.Context) error {\n\tparkPath, err := d.parkingNetNSPath()\n\tif err != nil {\n\t\t// No parking netns means the node had no parked interfaces - e.g. it was\n\t\t// stopped outside of containerlab (so its interfaces were never parked) or\n\t\t// it has no dataplane links. Nothing to restore.\n\t\td.parkingNode = nil\n\t\tlog.FromContext(ctx).Debugf(\n\t\t\t\"node %q has no parking netns, nothing to restore\",\n\t\t\td.Cfg.ShortName,\n\t\t)\n\t\treturn nil\n\t}\n\tparkingNode := d.parkingNode\n\tif parkingNode == nil {\n\t\tparkingNode = clablinks.NewParkingNode(d.Cfg.LongName, parkPath)\n\t}\n\n\trestored, err := parkingNode.RestoreTo(ctx, d)\n\tif err != nil {\n\t\treturn err\n\t}\n\n\tfor _, ep := range restored {\n\t\tlog.FromContext(ctx).Info(\n\t\t\t\"Restored link\",\n\t\t\t\"node\",\n\t\t\td.Cfg.ShortName,\n\t\t\t\"interface\",\n\t\t\tep.GetIfaceName(),\n\t\t)\n\t}\n\n\tif err := d.cleanupParkingNetNS(); err != nil {\n\t\treturn fmt.Errorf(\"failed to cleanup parking netns for node %q: %w\", d.Cfg.ShortName, err)\n\t}\n\td.parkingNode = nil\n\n\treturn nil\n}\n\nfunc (d *DefaultNode) Stop(ctx context.Context) error {\n\tcfg := d.Config()\n\n\tif d.ShouldSkipLifecycle() {\n\t\tlog.FromContext(ctx).Debugf(\"node %q skips lifecycle stop\", cfg.ShortName)\n\t\treturn nil\n\t}\n\n\tstatus := d.OverwriteNode.GetContainerStatus(ctx)\n\tswitch status {\n\tcase clabruntime.Stopped:\n\t\tlog.FromContext(ctx).Debugf(\"node %q already stopped, skipping\", cfg.ShortName)\n\t\treturn nil\n\tcase clabruntime.NotFound:\n\t\treturn fmt.Errorf(\"node %q container %q not found\", cfg.ShortName, cfg.LongName)\n\t}\n\n[Continue with byteOffset=38221]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753115325
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`RestoreEndpoints` cleans up the parking netns after restore, so the second call is a no-op ✓.\n\nHmm, but important: `ParkEndpoints` → `parkingNode.RepointSymlink()` → `LinkContainerNS(parkPath, containerName)` → repoints the `/var/run/netns/<LongName>` symlink to the parking netns. And `DefaultNode.Stop` → parks endpoints too? Let me look: Stop probably parks endpoints before stopping (so interfaces survive). For the cvsr: `Stop` → `ParkEndpoints` → holder netns → links moved to parking → the cVSR container stops → then `Start` → `beforeStart` → `holder.EnsureRunning` → `RestoreEndpoints` → `DefaultNode.Start` → start cVSR container. \n\nWait, does `DefaultNode.Stop` park endpoints? Let me check lines 1310-1350."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 40,
+              "offset": 1312,
+              "path": "head/nodes/default_node.go"
+            },
+            "output": "\t\treturn nil\n\tcase clabruntime.NotFound:\n\t\treturn fmt.Errorf(\"node %q container %q not found\", cfg.ShortName, cfg.LongName)\n\t}\n\n\tif err := d.OverwriteNode.PreStop(ctx); err != nil {\n\t\treturn fmt.Errorf(\"node %q pre-stop hook failed: %w\", cfg.ShortName, err)\n\t}\n\n\tif err := d.ParkEndpoints(ctx); err != nil {\n\t\treturn err\n\t}\n\n\tif err := d.Runtime.StopContainer(ctx, cfg.LongName, d.StopSignal); err != nil {\n\t\t// Docker/podman may return an error while the container is already stopped.\n\t\t// if ctr is already stopped, this is OK\n\t\tif d.OverwriteNode.GetContainerStatus(ctx) == clabruntime.Stopped {\n\t\t\tlog.FromContext(ctx).Warnf(\n\t\t\t\t\"node %q stop returned error but container is stopped: %v\",\n\t\t\t\tcfg.ShortName,\n\t\t\t\terr,\n\t\t\t)\n\t\t\treturn nil\n\t\t}\n\n\t\tif restoreErr := d.RestoreEndpoints(ctx); restoreErr != nil {\n\t\t\treturn errors.Join(\n\t\t\t\tfmt.Errorf(\"node %q failed stopping container: %w\", cfg.ShortName, err),\n\t\t\t\tfmt.Errorf(\"failed to restore endpoints: %w\", restoreErr),\n\t\t\t)\n\t\t}\n\n\t\treturn fmt.Errorf(\"node %q failed stopping container: %w\", cfg.ShortName, err)\n\t}\n\n\treturn nil\n}\n\n// Start restarts a stopped container and restores its parked dataplane interfaces.\nfunc (d *DefaultNode) Start(ctx context.Context) error {\n\n[Continue with byteOffset=39318]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753121452
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`Stop` for the cvsr: `d.Cfg.LongName` = the cVSR container; `ParkEndpoints` → holder namespace; `RepointSymlink` → `LinkContainerNS(parkPath, d.Cfg.LongName)` → the symlink `/var/run/netns/clab-lab-v1` → parking. Then `StopContainer(cvsr)`. The holder stays running ✓. Then `Start` → `beforeStart` → holder EnsureRunning ✓ → Restore → `DefaultNode.Start` → start cVSR container ✓ → RestoreEndpoints no-op → RunExecFromConfig.\n\nNow `sros.Delete` for cvsr: `DefaultNode.Delete` → stops & removes the cVSR container; then `n.netnsNode.Delete(ctx)` ✓. But `DefaultNode.Delete` may call `DeleteNetnsSymlink`... ✓ handled.\n\nNow there's an important question about the parking symlink `RepointSymlink(containerName = d.Cfg.LongName)`: `LinkContainerNS(parkPath, \"clab-lab-v1\")` → creates/updates `/var/run/netns/clab-lab-v1` symlink → the parking netns. And the holder has its own `/var/run/netns/clab-lab-v1-netns` symlink. OK ✓.\n\nI think the design is coherent. Let me finalize a few smaller checks and then write findings.\n\nCheck `nodes/sros/sros.go` `Delete` for the srsim distributed path with `n.netnsNode` — unchanged.\n\nPotential finding: `cvsr_netns.go` `GetReconcilePlan` comment: \"A failed link phase may have left only the holder to recreate.\" But if the *user* stopped... fine.\n\nPotential finding about `deployCVSRNetns`: `*n.netnsNode.Config() = *n.cvsrNetnsConfig()` replaces the config — `NetnsHolder.Init` stored `n.Cfg = cfg` pointer; replacing contents keeps the pointer ✓. But the holder's `DefaultNode.Cfg` was used in `Init` for anything else? No.\n\nHmm, but here's something: `cvsrNetnsConfig()` calls `n.newNetnsConfig()` which reads `n.Cfg.MgmtIPv4Address` etc. ✓ (allocated by then) and `n.Cfg.Labels` (user labels + clab labels) ✓.\n\nAnother potential issue: the holder `RestartPolicy: n.Cfg.RestartPolicy` ✓.\n\nWhat about `n.Cfg.Binds` — does `newNetnsConfig` include `Binds`? No — the holder has no binds ✓ (intentional; test checks `CPUSet` empty).\n\nLet me also verify the `TestCVSRNetnsConfig` expectations: `holder.Labels[RootNodeName] == \"v1\"`, `InternalNode` ✓ from newNetnsConfig. `holder.Entrypoint == \"/bin/sh\"` ✓. `holder.Image` ✓. `app.Sysctls == {\"kernel.shmmax\": \"4096\"}` — `n.Cfg.Sysctls` had `kernel.shmmax` + srosSysctl (net.*) ✓.\n\nOK now let me reconsider one more potential correctness issue: `initCVSR` → `maps.DeleteFunc(cfg.Sysctls, ... !HasPrefix \"net.\")` on the *holder* config's clone ✓; `cvsrContainerConfig` deletes `net.*` from the cVSR's clone ✓. But the SR-SIM sysctls (`srosSysctl`) — let me check what's in it: maybe `kernel.shmmax`? Hmm, if srosSysctl has non-net entries, they'd go to the cVSR container only ✓ good.\n\nNow, let me check `nodes/sros/sros.go` `CheckDeploymentConditions` → `n.checkKernelParams()`? and `checkComponentSlotsConfig` — for cvsr, `checkComponentSlotsConfig` with `Components` containing one component with `Slot: \"\"` and `MDA` → let me check component.go:149 to see if it errors for cvsr (e.g., \"component type required\")."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 45,
+              "offset": 149,
+              "path": "head/nodes/sros/component.go"
+            },
+            "output": "func (n *sros) checkComponentSlotsConfig() error {\n\t// check Slots are unique\n\tcomponentNames := map[string]struct{}{}\n\tfor _, component := range n.kindSpecificCfg().Components {\n\t\t// convert slot to upper\n\t\tslot := strings.ToUpper(component.Slot)\n\t\t// check if slot exists\n\t\t_, exists := componentNames[slot]\n\t\tif exists {\n\t\t\treturn fmt.Errorf(\n\t\t\t\t\"node %s slot %s duplicate definition\",\n\t\t\t\tn.GetShortName(),\n\t\t\t\tcomponent.Slot,\n\t\t\t)\n\t\t}\n\t\t// add to component names map\n\t\tcomponentNames[slot] = struct{}{}\n\n\t}\n\treturn nil\n}\n\n// componentDerivedEnv is the environment a component would set from its type, XIOM, MDA,\n// and per-component env. Per-component env overrides the typed fields.\nfunc componentDerivedEnv(c *Component) map[string]string {\n\tderived := map[string]string{}\n\tif c == nil {\n\t\treturn derived\n\t}\n\tsetComponentEnvVars(derived, c)\n\tmaps.Copy(derived, c.Env)\n\treturn derived\n}\n\n// warnUserEnvOverrides logs when a node env var replaces a component-derived value.\nfunc warnUserEnvOverrides(node string, derived, userEnv map[string]string) {\n\tfor key, componentValue := range derived {\n\t\tenvValue, userSet := userEnv[key]\n\t\tif !userSet || componentValue == envValue {\n\t\t\tcontinue\n\t\t}\n\t\tlog.Warn(\n\t\t\tfmt.Sprintf(\n\t\t\t\t\"component value %q will not be used because environment variable %s is set\",\n\t\t\t\tcomponentValue,\n\n[Continue with byteOffset=4312]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753138474
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Fine.\n\nNow, let me check `CheckDeploymentConditions` in DefaultNode — includes kernel param checks (LSM etc.)? Fine.\n\nLet me check the `sros.go` line 2037: `nsPath, err := n.GetNSPath(ctx)` — what's that? Probably `GetReconcilePlan` for srsim or `Reconcile`. Fine.\n\nLet me now check whether `exec` collection/`RunExecFromConfig` for the cvsr uses `n.Runtime.Exec` on the LongName ✓.\n\nI also want to verify `nodes/state` `Deployed` import exists: `clabnodesstate \"github.com/srl-labs/containerlab/nodes/state\"` ✓ (used in default_node.go).\n\nNow let me examine the `nodes/sros/cvsr.go` `CheckLabConditions` + core `checkLabConditions` placement relative to `dry-run`: in apply, `checkLabConditions` runs before `planApply` and `options.dryRun` return → dry-run also validates ✓. In deploy, `--dry-run`? There's a dry-run path... fine.\n\nOne more potential issue — `core/config.go` `checkLabConditions` placed before `checkTopologyDefinition`; in `deploy`, `Init` of nodes happened in `NewContainerLab`. But in `deploy` the `c.Nodes` may include nodes whose `Config()` is nil? No.\n\nNow let me double-check `docs/cmd/deploy.md` — the table says \"The currently declared modes per kind\" ✓.\n\nLet me now also verify the kind registration: `nodes/sros.Register` is called from the node registry bootstrap (`nodes/all.go` or similar) — `registerCVSR(r)` inside `Register` ✓. And the inventory kind list / `clab inspect` kinds? Let me grep for a list of kinds elsewhere, e.g., `core/inventory.go` ansible groups, `cmd/inspect`, `kinds` in `utils` or `clab completing`. grep \"nokia_srsim\" across non-test go files to find any kind list missing `nokia_cvsr`."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head",
+              "pattern": "nokia_srsim"
+            },
+            "output": "head/types/topology_test.go:1860:\t\t\"nokia_srsim\": exact,\nhead/types/topology_test.go:1864:\tif got := topo.GetKind(\"nokia_srsim\"); got != exact {\nhead/types/node_definition_test.go:64:kind: nokia_srsim\nhead/types/node_definition_test.go:84:\tif back.Kind != \"nokia_srsim\" || !reflect.DeepEqual(back.KindSpecificConfig, want) {\nhead/internal/tui/theme/theme_test.go:85:\tif th.Hue(\"nokia_srlinux\") != th.Hue(\"nokia_srsim\") {\nhead/internal/tui/pixels_test.go:454:\t\t{\"pe\", \"nokia_srsim\", clabinternaltuigfx.SymbolRouter},\nhead/internal/tui/backend/fake/demo.go:18:\tkindSRSim = \"nokia_srsim\"\nhead/internal/tui/backend/fake/demo.go:27:\timageSRSim = \"registry.srlinux.dev/pub/nokia_srsim:25.10.R1\"\nhead/core/tailscale_test.go:815:    nokia_srsim:\nhead/core/tailscale_test.go:816:      image: nokia_srsim:test\nhead/core/tailscale_test.go:819:      kind: nokia_srsim\nhead/core/tailscale_test.go:821:      kind: nokia_srsim\nhead/core/tailscale_test.go:827:      kind: nokia_srsim\nhead/core/tailscale_test.go:833:      kind: nokia_srsim\nhead/core/kind_specific_config_test.go:44:    kind: nokia_srsim\nhead/core/kind_specific_config_test.go:45:    image: nokia_srsim:test\nhead/core/kind_specific_config_test.go:48:    nokia_srsim:\nhead/core/kind_specific_config_test.go:112:      kind: nokia_srsim\nhead/core/kind_specific_config_test.go:113:      image: nokia_srsim:test\nhead/core/kind_specific_config_test.go:129:    nokia_srsim:\nhead/core/kind_specific_config_test.go:130:      image: nokia_srsim:test\nhead/core/kind_specific_config_test.go:137:      kind: nokia_srsim\nhead/core/kind_specific_config_test.go:183:      kind: nokia_srsim\nhead/core/kind_specific_config_test.go:184:      image: nokia_srsim:test\nhead/core/kind_specific_config_test.go:187:\t\t\twantErr: `node \"sim\": kind \"nokia_srsim\" does not support key \"pid-offset\" (set in groups.g)`,\nhead/core/kind_specific_config_test.go:265:      image: nokia_srsim:test\nhead/core/kind_specific_config_test.go:269:      kind: nokia_srsim\nhead/core/kind_specific_config_test.go:276:\tassert.Equal(t, \"nokia_srsim:test\", c.Nodes[\"sim\"].Config().Image)\nhead/core/inventory.go:167:\t\t\tansibleGroup = \"nokia_srsim_classic\"\nhead/core/inventory.go:171:\t\t\tansibleGroup = \"nokia_srsim_classic\"\nhead/core/inventory.go:182:\tcase \"nokia_sros\", \"vr-sros\", \"nokia_srsim\", \"nokia_cvsr\":\nhead/core/inventory.go:185:\tcase \"nokia_srsim_classic\":\nhead/core/labruntime_test.go:372:\t\tKind:  \"nokia_srsim\",\nhead/core/labruntime_test.go:387:\t\tcontainer.Labels[clabconstants.NodeKind] != \"nokia_srsim\" ||\nhead/labruntime/clabernetes/files_test.go:44:\t\t\t\t\t\tKind:          \"nokia_srsim\",\nhead/nodes/sros/sros.go:89:\tkindNames  = []string{\"nokia_srsim\"}\nhead/nodes/sros/sros.go:166:// KindSpecificConfig is the nokia_srsim kind-specific config, set as keys on the node definition.\nhead/nodes/sros/sros.go:681:\t\t// instantiate a new nokia_srsim instance\nhead/nodes/sros/cvsr_test.go:695:\t\t\twant:  \"use kind: nokia_srsim\",\nhead/nodes/sros/sros_test.go:37:\t\tkind:            \"nokia_srsim\",\nhead/nodes/sros/sros_test.go:188:\t\t\t`node \"n1\": kind is nokia_srsim but the image is a vrnetlab image; use kind: nokia_sros with this image, or use the SR-SIM container image for kind: nokia_srsim`,\nhead/nodes/sros/sros_test.go:825:\tn.Cfg.Image = \"nokia_srsim:test\"\nhead/nodes/sros/sros_test.go:1350:\t\treturn &clabtypes.NodeConfig{Kind: \"nokia_srsim\", NodeType: \"sr-2s\", KindSpecificConfig: kc}\nhead/nodes/sros/version.go:25:\t// vrnetlabVersionLabel is set on vrnetlab-built images; nokia_srsim kind must not use such\nhead/nodes/vr_sros/vr-sros.go:56:\t// OCI image title label used to detect SR-SIM container image (must use kind nokia_srsim).\nhead/nodes/vr_sros/vr-sros.go:201:// container image (use kind nokia_srsim for that). It inspects the image label\nhead/nodes/vr_sros/vr-sros.go:221:\t\t\t\t\"node %q: kind is nokia_sros (vrnetlab) but the provided image is for the nokia_srsim container image; use kind: nokia_srsim with this image, or use a vrnetlab nokia_sros image for kind: nokia_sros\",\nhead/nodes/vr_sros/vr-sros_test.go:277:\t\tassert.Contains(t, err.Error(), \"nokia_srsim\")\nhead/nodes/node_registry_linkapplymode_test.go:42:\t\t{kind: \"nokia_srsim\", want: nodes.LinkApplyModeLive},"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753150820
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`core/inventory.go:167-171` — classic mode mapping: let me check how `ansibleGroup` for srsim in classic mode is determined — based on kind-specific `config-mode`. For cvsr, only model-driven ✓.\n\n`internal/tui/theme` — `th.Hue(\"nokia_cvsr\")` → default color; fine. `internal/tui/gfx` kind→symbol mapping? Let me check `internal/tui` for a kind-to-icon map that might need `nokia_cvsr` (e.g., `SymbolRouter` by prefix \"nokia_\"?). Let me grep \"nokia_sros\" in internal/tui."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/internal",
+              "pattern": "nokia_sros|\"nokia_"
+            },
+            "output": "head/internal/tui/theme/theme_test.go:85:\tif th.Hue(\"nokia_srlinux\") != th.Hue(\"nokia_srsim\") {\nhead/internal/tui/theme/theme_test.go:89:\tif th.Hue(\"nokia_srlinux\") == th.Hue(\"linux\") {\nhead/internal/tui/pixels_test.go:363:\tfor _, want := range []string{\"Nodes\", \"NAME\", \"spine1\", \"nokia_srlinux\", \"172.20.20.11\", \"ready\", \"actions\"} {\nhead/internal/tui/pixels_test.go:452:\t\t{\"spine\", \"nokia_srlinux\", clabinternaltuigfx.SymbolSpine},\nhead/internal/tui/pixels_test.go:453:\t\t{\"Leaf\", \"nokia_srlinux\", clabinternaltuigfx.SymbolLeaf},\nhead/internal/tui/pixels_test.go:454:\t\t{\"pe\", \"nokia_srsim\", clabinternaltuigfx.SymbolRouter},\nhead/internal/tui/pixels_test.go:458:\t\t{\"something else\", \"nokia_srlinux\", clabinternaltuigfx.SymbolRouter},\nhead/internal/tui/ui/ui_test.go:267:\t\t{Label: \"kind\", Value: \"nokia_srlinux\"},\nhead/internal/tui/ui/table_test.go:41:\t\ttestRow(\"leaf10\", \"nokia_srlinux\", 12, \"ghcr.io/nokia/srlinux:25.10.1\"),\nhead/internal/tui/ui/table_test.go:42:\t\ttestRow(\"leaf2\", \"nokia_srlinux\", 71, \"ghcr.io/nokia/srlinux:25.10.1\"),\nhead/internal/tui/ui/table_test.go:43:\t\ttestRow(\"spine1\", \"nokia_srlinux\", 9, \"ghcr.io/nokia/srlinux:25.10.1\"),\nhead/internal/tui/ui/table_test.go:144:\tif !strings.Contains(view, \"nokia_srlinux\") {\nhead/internal/tui/topo/fixtures_test.go:328:\t\tg.Nodes[i].Kind = \"nokia_srlinux\"\nhead/internal/tui/topo/paint_test.go:159:\t\tg.Nodes[i].Kind = \"nokia_srlinux\"\nhead/internal/tui/backend/local/topology_test.go:174:\t\tNodes: wantFabricNodes(\"nokia_srlinux\"),\nhead/internal/tui/backend/local/topology_test.go:225:\t\tName: \"leaf1\", Kind: \"nokia_srlinux\", Group: \"fabric\", Role: \"leaf\", Level: 2,\nhead/internal/tui/backend/local/topology_test.go:312:\tif diff := cmp.Diff(wantFabricNodes(\"nokia_srlinux\"), topo.Nodes); diff != \"\" {\nhead/internal/tui/backend/local/exec_test.go:511:\t\t\"nokia_srlinux\": {\nhead/internal/tui/backend/local/exec_test.go:557:\t\t&clabinternaltuibackend.Node{Kind: \"nokia_srlinux\"},\nhead/internal/tui/backend/local/inventory_test.go:179:\t\t\t\tNodeRef: ref(\"lab0\", \"r1\"), ID: \"0123456789ab\", Kind: \"nokia_srlinux\",\nhead/internal/tui/backend/local/inventory_test.go:189:\t\t\t\t\tNodeRef: ref(\"lab1\", \"leaf2\"), ID: \"0123456789ab\", Kind: \"nokia_srlinux\",\nhead/internal/tui/backend/local/inventory_test.go:196:\t\t\t\t\tNodeRef: ref(\"lab1\", \"leaf10\"), ID: \"0123456789ab\", Kind: \"nokia_srlinux\",\nhead/internal/tui/backend/local/helpers_test.go:410:\t\t\tclabconstants.NodeKind:     \"nokia_srlinux\",\nhead/internal/tui/backend/local/labruntime_test.go:227:\trenamed := labNode(\"r1\", \"nokia_srlinux\", clablabruntime.ContainerStateRunning)\nhead/internal/tui/backend/local/labruntime_test.go:236:\t\t\tlabNode(\"leaf1\", \"nokia_srlinux\", clablabruntime.ContainerStateRunning),\nhead/internal/tui/backend/local/labruntime_test.go:1003:\tmethods := b.ConnectMethods(&clabinternaltuibackend.Node{Kind: \"nokia_srlinux\"})\nhead/internal/tui/backend/fake/demo.go:17:\tkindSRL   = \"nokia_srlinux\"\nhead/internal/tui/backend/fake/demo.go:18:\tkindSRSim = \"nokia_srsim\"\nhead/internal/tui/backend/backend_test.go:15:\tmethods := DefaultConnectMethods([]string{\"/opt/srlinux/bin/sr_cli\"}, \"nokia_srlinux\")"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1796753155545
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "TUI uses name-based heuristics; fine.\n\nNow `docs/manual/nodes.md` — maybe a \"kind-specific config\" section listing kinds that support `components`/`config-mode`. Let me check docs/manual/nodes.md for \"components\" mentions of nokia_srsim to see if cvsr should be added."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "head/docs/manual",
+              "pattern": "srsim|SR-SIM",
+              "include": "nodes.md"
+            },
+            "output": "head/docs/manual/nodes.md:69:      kind: nokia_srsim"
           }
         }
       ]
