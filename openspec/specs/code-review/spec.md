@@ -13,6 +13,17 @@ The inference proxy SHALL send the validated `reasoningEffort` as `reasoning_eff
 - **WHEN** the reviewer sends an inference request with or without a reasoning effort value
 - **THEN** the proxy sends the value from trusted configuration
 
+### Requirement: Patient provider retries
+The inference proxy SHALL retry HTTP 408, 429 and 5xx replies and dropped connections for one model call. Waits SHALL start at 1 second, double to at most 30 seconds, and honor `Retry-After` up to 120 seconds. Retries SHALL stop after 10 minutes, on abort, or on any other status. Progress logs SHALL record each failed attempt's status and the next wait. Logs SHALL exclude source content and credentials.
+
+#### Scenario: Token Factory is busy
+- **WHEN** Token Factory replies 429 or 5xx to a model call
+- **THEN** the proxy waits and retries the same request for up to 10 minutes before it reports a failed model request
+
+#### Scenario: Retry-After header
+- **WHEN** a retried reply carries a valid `Retry-After` value
+- **THEN** the proxy waits at least that long, up to 120 seconds
+
 ### Requirement: Token Factory model
 ToFaRev SHALL select one Token Factory model for each review. The default SHALL be `zai-org/GLM-5.3-Flash`. The inference proxy SHALL accept only the selected model ID and authenticate to Token Factory with `TOFAREV_API_KEY`. The review process SHALL receive only a placeholder credential for the local proxy.
 

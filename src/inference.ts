@@ -3,10 +3,29 @@ import { once } from 'node:events';
 import { type Config, ENDPOINT, MODEL } from './config.js';
 import { contract } from './review-policy.js';
 
+// A busy provider (408, 429, 5xx or a dropped connection) is retried for this window before one model call fails.
+export const RETRY = { windowMs: 10 * 60_000, baseDelayMs: 1_000, maxDelayMs: 30_000, maxRetryAfterMs: 120_000 } as const;
+export type RetryPolicy = { windowMs: number; baseDelayMs: number; maxDelayMs: number; maxRetryAfterMs: number };
+
+// Delay before the next attempt, or null when the retry window would be exceeded.
+export function retryDelay(attempt: number, retryAfter: string | null, r: RetryPolicy, elapsedMs: number, now = Date.now()): number | null {
+  const backoff = Math.min(r.baseDelayMs * 2 ** attempt, r.maxDelayMs);
+  const seconds = retryAfter?.trim() === '' ? NaN : Number(retryAfter);
+  const hint = Number.isFinite(seconds) ? seconds * 1000 : (Date.parse(retryAfter ?? '') || NaN) - now;
+  const delay = Math.min(Math.max(backoff, Number.isFinite(hint) ? hint : 0), r.maxRetryAfterMs);
+  return elapsedMs + delay > r.windowMs ? null : Math.max(0, delay);
+}
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+  if (signal.aborted) return resolve();
+  const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal.addEventListener('abort', done, { once: true });
+});
+
 // The worker receives a placeholder credential for the loopback endpoint.
 export async function inferenceProxy(c: Config, key: string, transport: typeof fetch = fetch,
   finalize: (reason: 'deadline' | 'call allowance') => string = reason => `The review ${reason} is nearly exhausted. Finalize now with the Markdown review followed by JSON, using supported findings already investigated. Do not call tools. Set coverage.complete=false and describe unfinished scope in coverage.notes.\n${contract}`,
-  model: string = MODEL, review?: { outputTokens?: number }) {
+  model: string = MODEL, review?: { outputTokens?: number }, retry: RetryPolicy = RETRY) {
   let turns = 0, finalized = false; let failure: string | null = null; const controller = new AbortController();
   const started = Date.now();
   const deadline = review ? undefined : setTimeout(() => { failure = 'Inference deadline reached.'; controller.abort(); }, c.limits.durationMs);
@@ -44,15 +63,28 @@ export async function inferenceProxy(c: Config, key: string, transport: typeof f
       delete body.max_completion_tokens;
       const call = turns, callStarted = Date.now();
       console.error(`Token Factory call ${call} started (effort=${c.reasoningEffort}, request=${bytes} bytes).`);
+      const retryStarted = Date.now();
       for (let attempt = 0; ; attempt++) {
+        const wait = (retryAfter: string | null) => signal.aborted ? null : retryDelay(attempt, retryAfter, retry, Date.now() - retryStarted);
+        const waitThen = async (delay: number | null) => { if (delay === null) return false; await pause(delay, signal); return true; };
         let response: Response;
         try { response = await transport(`${ENDPOINT}/chat/completions`, { method: 'POST', redirect: 'error', signal,
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
-        catch { if (signal.aborted || attempt >= 3) return reject(400, 'Token Factory request failed.'); await new Promise(r => setTimeout(r, 250 * 2 ** attempt)); continue; }
+        catch {
+          const delay = wait(null);
+          console.error(`Token Factory call ${call} attempt ${attempt + 1} received no response${delay === null ? '' : `; retrying in ${Math.ceil(delay / 1000)}s`}.`);
+          if (!await waitThen(delay)) return reject(400, 'Token Factory request failed.');
+          continue;
+        }
         if (!response.ok) {
-          if ((response.status === 429 || response.status >= 500) && attempt < 3 && !signal.aborted) {
-            await response.body?.cancel(); await new Promise(r => setTimeout(r, 250 * 2 ** attempt)); continue;
+          const busy = response.status === 408 || response.status === 429 || response.status >= 500;
+          const delay = busy ? wait(response.headers.get('retry-after')) : null;
+          if (delay !== null) {
+            await response.body?.cancel();
+            console.error(`Token Factory call ${call} attempt ${attempt + 1} received HTTP ${response.status}; retrying in ${Math.ceil(delay / 1000)}s.`);
+            await waitThen(delay); continue;
           }
+          console.error(`Token Factory call ${call} attempt ${attempt + 1} received HTTP ${response.status}; ${busy ? 'retry window exhausted' : 'not retried'}.`);
           if (review && [400, 413, 422].includes(response.status)) {
             const reader = response.body?.getReader();
             const detail = reader && Buffer.from((await reader.read()).value ?? []).subarray(0, 16_384).toString();

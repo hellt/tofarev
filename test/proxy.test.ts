@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inferenceProxy } from '../src/inference.js';
+import { inferenceProxy, RETRY, retryDelay } from '../src/inference.js';
 import { parseReviewResult } from '../src/review-policy.js';
 import { config, MODEL, apiKey } from '../src/config.js';
 import { cases, score } from '../src/evaluation.js';
 
 const input = { model: MODEL, messages: [{ role: 'user', content: 'review' }], max_tokens: 999999 };
 const send = (endpoint: string, body: unknown = input) => fetch(`${endpoint}/chat/completions`, { method: 'POST', body: JSON.stringify(body) });
+// A fast policy keeps retry tests short; the window is measured in milliseconds here.
+const FAST = { windowMs: 40, baseDelayMs: 1, maxDelayMs: 2, maxRetryAfterMs: 4 };
 test('proxy requires key and fixed model, caps output, retries transient failures and bounds turns', async () => {
   assert.throws(() => apiKey({}), /TOFAREV_API_KEY/);
   let calls = 0;
@@ -17,11 +19,40 @@ test('proxy requires key and fixed model, caps output, retries transient failure
     assert.equal(JSON.parse(String(init?.body)).reasoning_effort, 'high');
     if (++calls === 1) return new Response('retry', { status: 503 });
     return new Response('ok');
-  }) as typeof fetch);
+  }) as typeof fetch, undefined, undefined, undefined, FAST);
   try {
     assert.equal(await (await send(p.endpoint, { ...input, reasoning_effort: 'max' })).text(), 'ok'); assert.equal(calls, 2);
     assert.equal((await send(p.endpoint)).status, 400); assert.match(p.failure!, /turn budget/);
   } finally { await p.close(); }
+});
+test('a busy provider is retried with growing waits and then reported', async t => {
+  const logged: string[] = [];
+  t.mock.method(console, 'error', (line: string) => { logged.push(line); });
+  let calls = 0;
+  const p = await inferenceProxy(config(), 'key', (async () => {
+    calls++;
+    return calls % 2 ? new Response('busy', { status: 429, headers: { 'retry-after': '1' } }) : new Response('down', { status: 503 });
+  }) as typeof fetch, undefined, undefined, undefined, { ...FAST, maxRetryAfterMs: 4 });
+  try {
+    const response = await send(p.endpoint);
+    assert.equal(response.status, 400); assert.match(await response.text(), /model request failed/);
+    assert.ok(calls >= 5, `expected several attempts, got ${calls}`);
+    assert.ok(logged.some(l => /attempt 1 received HTTP 429; retrying/.test(l)));
+    assert.ok(logged.length && logged.at(-1)!.endsWith('retry window exhausted.'));
+    assert.ok(!logged.some(l => /busy|down/.test(l)), 'provider bodies stay out of the log');
+  } finally { await p.close(); }
+});
+test('retry waits grow, honor Retry-After and stop at the window', () => {
+  assert.equal(retryDelay(0, null, RETRY, 0), 1_000);
+  assert.equal(retryDelay(4, null, RETRY, 0), 16_000);
+  assert.equal(retryDelay(9, null, RETRY, 0), 30_000, 'the wait is capped');
+  assert.equal(retryDelay(0, '7', RETRY, 0), 7_000);
+  assert.equal(retryDelay(0, '900', RETRY, 0), RETRY.maxRetryAfterMs, 'a long Retry-After is capped');
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  assert.equal(retryDelay(0, new Date(now + 5000).toUTCString(), RETRY, 0, now), 5_000);
+  assert.equal(retryDelay(0, 'soon', RETRY, 0), 1_000, 'an invalid hint is ignored');
+  assert.equal(retryDelay(3, null, RETRY, RETRY.windowMs - 8_000), 8_000);
+  assert.equal(retryDelay(3, null, RETRY, RETRY.windowMs - 7_999), null, 'the window is never exceeded');
 });
 test('trusted effort overrides are forwarded on every request', async () => {
   for (const reasoningEffort of ['low', 'max'] as const) {
