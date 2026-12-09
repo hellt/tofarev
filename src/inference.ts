@@ -4,7 +4,7 @@ import { type Config, ENDPOINT, MODEL } from './config.js';
 import { contract } from './review-policy.js';
 
 // A busy provider (408, 429, 5xx or a dropped connection) is retried for this window before one model call fails.
-export const RETRY = { windowMs: 10 * 60_000, baseDelayMs: 1_000, maxDelayMs: 30_000, maxRetryAfterMs: 120_000 } as const;
+export const RETRY = { windowMs: 10 * 60_000, baseDelayMs: 1_000, maxDelayMs: 60_000, maxRetryAfterMs: 120_000 } as const;
 export type RetryPolicy = { windowMs: number; baseDelayMs: number; maxDelayMs: number; maxRetryAfterMs: number };
 
 // Delay before the next attempt, or null when the retry window would be exceeded.

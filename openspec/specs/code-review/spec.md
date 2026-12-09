@@ -14,7 +14,7 @@ The inference proxy SHALL send the validated `reasoningEffort` as `reasoning_eff
 - **THEN** the proxy sends the value from trusted configuration
 
 ### Requirement: Patient provider retries
-The inference proxy SHALL retry HTTP 408, 429 and 5xx replies and dropped connections for one model call. Waits SHALL start at 1 second, double to at most 30 seconds, and honor `Retry-After` up to 120 seconds. Retries SHALL stop after 10 minutes, on abort, or on any other status. Progress logs SHALL record each failed attempt's status and the next wait. Logs SHALL exclude source content and credentials.
+The inference proxy SHALL retry HTTP 408, 429 and 5xx replies and dropped connections for one model call. Waits SHALL start at 1 second, double to at most 60 seconds, and honor `Retry-After` up to 120 seconds. Retries SHALL stop after 10 minutes, on abort, or on any other status. Progress logs SHALL record each failed attempt's status and the next wait. Logs SHALL exclude source content and credentials.
 
 #### Scenario: Token Factory is busy
 - **WHEN** Token Factory replies 429 or 5xx to a model call

@@ -45,7 +45,8 @@ test('a busy provider is retried with growing waits and then reported', async t 
 test('retry waits grow, honor Retry-After and stop at the window', () => {
   assert.equal(retryDelay(0, null, RETRY, 0), 1_000);
   assert.equal(retryDelay(4, null, RETRY, 0), 16_000);
-  assert.equal(retryDelay(9, null, RETRY, 0), 30_000, 'the wait is capped');
+  assert.equal(retryDelay(5, null, RETRY, 0), 32_000);
+  assert.equal(retryDelay(6, null, RETRY, 0), 60_000, 'the wait is capped');
   assert.equal(retryDelay(0, '7', RETRY, 0), 7_000);
   assert.equal(retryDelay(0, '900', RETRY, 0), RETRY.maxRetryAfterMs, 'a long Retry-After is capped');
   const now = Date.parse('2026-12-09T10:00:00Z');
