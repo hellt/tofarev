@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { jsonrepair } from 'jsonrepair';
 import { z } from 'zod';
 import { ResultSchema } from './types.js';
 
@@ -13,6 +14,11 @@ export async function policyHash() { return createHash('sha256').update(await po
 export function parseReviewResult(text: string) {
   const trimmed = text.trim();
   const fenced = trimmed.match(/^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/);
-  return ResultSchema.parse(JSON.parse(fenced?.[1] ?? trimmed));
+  const source = fenced?.[1] ?? trimmed;
+  try { return ResultSchema.parse(JSON.parse(source)); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return ResultSchema.parse(JSON.parse(jsonrepair(source)));
+  }
 }
 
