@@ -158,6 +158,13 @@ test('evaluation scoring counts duplicate findings as false positives and checks
   }
 });
 
+test('review parser repairs transposed closing delimiters', () => {
+  const malformed = '{"version":1,"findings":[],"summary":"A summary.","coverage":{"complete":true,"notes":["Coverage note."}]}';
+  assert.deepEqual(parseReviewResult(malformed), {
+    version: 1, findings: [], summary: 'A summary.', coverage: { complete: true, notes: ['Coverage note.'] },
+  });
+});
+
 test('review parser accepts one JSON result in a raw or fenced response', () => {
   const result = { version: 1, findings: [], coverage: { complete: true, notes: [] } };
   const block = '\x60\x60\x60json\n' + JSON.stringify(result) + '\n\x60\x60\x60';
