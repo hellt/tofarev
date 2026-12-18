@@ -2,8 +2,8 @@
   "version": 1,
   "repository": "srl-labs/containerlab",
   "head": "04a0cad35b18b7225ee15d5c74e846bac10f8d23",
-  "updatedAt": "2026-12-18T07:22:36.052Z",
-  "state": "running",
+  "updatedAt": "2026-12-18T07:23:19.856Z",
+  "state": "completed",
   "info": {
     "id": "ses_90660c3634ff4fe889d6ad29378fe4e2",
     "title": "ToFaRev review"
@@ -1008,6 +1008,188 @@
           }
         }
       ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578552817
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Imports fine.\n\nNow, the `default_node_test.go` \"Start stops container if OverwriteNode.RestoreEndpoints fails\" test: `node.Start(ctx)` → `restoreEndpointsOverrideNode` embeds DefaultNode; `node.Start` resolves to `DefaultNode.Start` (no override). `d.OverwriteNode` = node (set by NewDefaultNode(node)). Dispatch → override → error → `StopContainer` mocked. Good.\n\nThe \"falls back when OverwriteNode is nil\" test: `&DefaultNode{Cfg}` → `restoreEndpoints` → `d.RestoreEndpoints` → `parkingNetNSPath()` → returns error/no path → nil. OK.\n\nNow let's examine the **robot test's `--skip-post-deploy` semantics**: `deploy --skip-post-deploy` then `destroy --cleanup`. Fine.\n\nOne more potential issue to examine — **`links/ip_addr.go` placement and naming**: file `ip_addr.go` in links with `EndpointIPs` type; fine.\n\n**Potential issue: `ExtractDeclaredEndpointIPs` builds `&LinkDefinition{Link: raw}` — `netemEndpoints` ignores `Type`; for `*LinkVxlanRaw` both vxlan and vxlan-stitch match. Good.**\n\nLet me also consider: in state YAML round trip, does the `EndpointRaw.IPv4` string survive? `LinkVEthRaw.Endpoints []*EndpointRaw` with yaml tags → yes. For brief links → converted to veth with per-endpoint ipv4 strings (`linkVEthRawFromLinkBriefRaw`). Let me verify that conversion sets IPv4/IPv6 strings properly (it must since Resolve works). Yes.\n\nNow **host link round-trip**: `MarshalYAML` LinkTypeHost → `type: host` + LinkHostRaw inline. Good.\n\n**One more important thing — the `vars`-based IP** (`0.71.md` mentions originally under `.links.vars`) — irrelevant.\n\nNow let me reconsider the **apply reconciliation and `skipPostDeploy` naming**: `reconcileApplyLinkIPs(ctx, plan, options.skipPostDeploy)` — using skipPostDeploy to also skip reconciliation is a semantic coupling; documented in robot test. Acceptable.\n\n**Potential real defect — `RestoreEndpoints` applies IPs during `Start` even with `--skip-post-deploy`?** `start` command has no skip-post-deploy. Fine.\n\nNow let me think about **`clab deploy` on a fresh lab: PostDeploy applies IPs via netlink; but the robot test also verifies exec ordering \"post-IP exec route\"** — execs run after post-deploy. Good.\n\n**Potential defect: `ReconcileLinkIPs` runs for *every* linux node on each apply, including nodes whose links didn't change — `AddrReplace` on each address.** `AddrReplace` on an existing IPv4 address: it's effectively `ip addr replace` — may reset flags/lifetime but benign. For IPv6, AddrReplace on existing address — fine. Minor.\n\nHmm, but actually there's a subtle concern with `AddrReplace` for IPv4: if the address exists as primary with `secondary` flag differences... fine.\n\nNow **the question of whether `prev` lookup handles interfaces that were *renamed* between applies** — e.g., apply changes `eth1`→`eth2` on one side: old endpoint eth1 stale → deleted (interface removed) → fine.\n\n**What about a case where the apply removes a link's IP and the node is a `LinkApplyModeRestart` kind?** Only linux implements the reconciler.\n\nI think there are no P0-P2 defects. Let me look for P3s:\n\n1. **Docs linux.md kind name `nokia_srlinux`** — the kind is `srl` (with `nokia_srlinux` as the platform/alias). Let me check the alias: `nodes/srl/srl.go` Register kindnames. grep returned only the long platform name, so kindnames must be defined differently. Let me check `kindnames` in srl.go — maybe `var kindnames = []string{\"srl\"}` isn't matched due to different formatting. The docs link to `kinds/srl.md`. The kind name is `srl`; `nokia_srlinux` is an alias accepted (NodeDefinition kind normalization). Minor doc nit; P4 maybe. Let me verify alias existence quickly.\n\n2. **Brief branch in `ExtractDeclaredEndpointIPs` is unreachable for state-loaded links** (P4 simplicity). Actually hmm, wait. Is it? `LoadState` → yaml.Unmarshal → `LinkDefinition.UnmarshalYAML` → converts brief. But is there an early-return in UnmarshalYAML when `type` is absent AND the marshaled form is veth (from MarshalYAML which emits `type: veth`)? Fine. So the brief branch is dead for production. But it's small. I'll report as P4 with the note that the unit test exercises only the dead path... Actually the test also covers veth/dummy. Hmm, the brief test case with `IPv4: []string{\"\", \"192.168.2.2/24\"}` verifies empty-string skipping. It's fine; I'll mention as P4.\n\nActually, let me reconsider whether to report it at all. Ponytail: \"No abstractions... speculative\". The brief handling is 8 lines of defensive code for a state that production can't produce. P4 is \"optional actionable improvement\". OK include.\n\n3. **`applyLinkIPOps` silent skip of missing interfaces at Warn level** — for the apply path, if an interface is missing because the link deploy failed silently, IPs are silently skipped and state is written as if applied. Reasonable tradeoff (warn logged). Skip.\n\n4. **The `Stop` failure path now may run `ReconcileLinkIPs` on a container in an unknown state** — skip.\n\n5. **Potential P3: `ReconcileLinkIPs` on `Start` ignores `prev`, but what if the state topology changed between stop and start?** e.g., `clab stop`, edit topo to remove IP, `clab start` → Start applies only current → stale IP gone anyway because the veth moved (IPs flushed). OK no issue.\n\n6. **P3 candidate: `TestApplyPropagatesLinkIPReconcileErrors` sets `mockRuntime.EXPECT().ListContainers(...)` without `AnyTimes()`** — called once presumably. Fine.\n\n7. **Robot test: `Verify single-sided brief link addresses` `Should Not Contain ${l2_eth2} 192.168.2.`** fine.\n\n8. **The applied-topology fixture retains l1's `exec` route via `192.168.0.2`, which no longer exists after apply** — if a maintainer later adds a restart step, exec fails. P4 nit; probably skip. Hmm, actually wait: is that an actual issue in the test flow? After apply, is l1 restarted? Plan: link changes for l1 (eth1 IP change doesn't change endpoint key; eth2 link changes ipv4 removal — same key; eth5 added link → l1 & l2 are linux `LinkApplyModeLive` → no restart). Good, no restart. Fine.\n\n9. **P3 candidate: `reconcileApplyLinkIPs` runs before `finalize` in the active path, but `restartApplyNodes` already ran `Start` → `ReconcileLinkIPs(nil)` which *adds the new IPs*; then reconcile deletes old. Between those, nothing.** Fine.\n\n10. **`docs/manual/kinds/linux.md` snippet indentation** — `  links:` with 2-space indent as a fragment inside `topology:`; the preceding snippet in that file shows `topology:\\n  nodes:\\n...`. Fine.\n\nLet me check the kind alias quickly and also `docs/manual/topo-def-file.md` wording \"Linux container\" fine.\n\nAlso one more potential P3: **`LinkIPReconciler` interface uses `map[string]clablinks.EndpointIPs` keyed by interface name — but `planLinkIPChanges` keys by `GetIfaceName()` while `ExtractDeclaredEndpointIPs` keys by raw `Iface`; for kinds with `InterfaceRegexp` mapping (not linux) these could differ** — only linux implements; fine.\n\nLet me check srl kind alias."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/nodes/srl",
+              "pattern": "kindnames|Register\\("
+            },
+            "output": "head/nodes/srl/srl.go:181:func Register(r *clabnodes.NodeRegistry) {\nhead/nodes/srl/srl.go:193:\tr.Register(kindNames, func() clabnodes.Node {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578569052
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 16,
+              "offset": 180,
+              "path": "head/nodes/srl/srl.go"
+            },
+            "output": "// Register registers the node in the NodeRegistry.\nfunc Register(r *clabnodes.NodeRegistry) {\n\tgenerateNodeAttributes := clabnodes.NewGenerateNodeAttributes(generateable, generateIfFormat)\n\tplatformOpts := &clabnodes.PlatformAttrs{\n\t\tScrapliPlatformName: scrapliPlatformName,\n\t}\n\n\tnrea := clabnodes.NewNodeRegistryEntryAttributes(\n\t\tdefaultCredentials,\n\t\tgenerateNodeAttributes,\n\t\tplatformOpts,\n\t).WithKindSpecificConfig(kindSpecificConfig)\n\n\tr.Register(kindNames, func() clabnodes.Node {\n\t\treturn new(srl)\n\t}, nrea)\n\n[Continue with byteOffset=6725]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578570911
+        }
+      },
+      "parts": [
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/nodes/srl",
+              "pattern": "kindNames\\s*="
+            },
+            "output": "head/nodes/srl/srl.go:68:\tkindNames = []string{srlShortPlatformName, srlLongPlatformName}"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578572708
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`nokia_srlinux` is a valid kind alias. Docs fine.\n\nNow let me double check one more potential correctness issue: `netlink.AddrDel` for IPv4 returns `EADDRNOTAVAIL` only when the address doesn't exist — good. But for IPv6 addresses, deleting also may return `EINVAL`? No.\n\nAnother: `prefixToNetlinkAddr` — `netlink.Addr` without `Flags`; for IPv6, AddrReplace with no flags may clear `nodad`/`mngtmpaddr` flags the user set via exec? E.g., user `exec` sets `nodad`; later apply runs AddrReplace on the same address → `ip addr replace` without flags... In kernel `RTM_NEWADDR` with NLM_F_REPLACE: flags are updated only if `IFA_F_MANAGETEMPADDR`... Actually in `inet_rtm_newaddr`→`inet_addr_modify`, `ifa_flags` is set from the message for replace when `IFA_F_MANAGETEMPADDR`... Let me recall: `inet_addr_modify`:\n```\nif (ifa->ifa_flags & IFA_F_MANAGETEMPADDR) ... \n```\nand earlier `ifa->ifa_flags = ifa_flags` where `ifa_flags = ifm->ifa_flags` filtered by `IFA_F_RTANYCAST|...|IFA_F_MANAGETEMPADDR|IFA_F_NOPREFIXROUTE` — I believe it only honors some flags from the netlink message. For addresses not managed by kernel (non-temporary), flags come from the message for IFA_F_* bits... Actually in newer kernels, for non-IPv6 temporary addresses: `ifa->ifa_flags = ifa_flags & IFA_F_RTANYCAST...`? Hmm — honestly: `ip addr replace` is documented to not reset flags unless specified. Edge-case; the `del`+`add` approach would be worse. Skip.\n\nNow also consider **`AddrReplace` for IPv6 creating a `nodad`-less address → DAD runs**; fine.\n\nNow I want to double-check one more potentially real defect: **`ReconcileLinkIPs` inside `RestoreEndpoints` for nodes with `network-mode: host` and `IsRootNamespaceBased`**: ExecFunction uses `ns.GetCurrentNS()` — i.e., runs in the root ns. Applying IPs to `eth1` of the host netns — which IS the container's interface for host-network nodes. Correct.\n\nBut what about **auto-remove / `IsRootNamespaceBased` special nodes (\"host\" node in c.Nodes)** — the host node kind doesn't implement the reconciler. Fine.\n\nNow let me reconsider the **apply path `plan.empty()` with `finalizeNoop == false`: `c.writeState(ctx)`** — exists already. OK.\n\nWhat about **`clab deploy` on an existing lab (redeploy)** — goes via apply? Let me check `Deploy` → `if lab exists → apply`. If deploy with `--skip-post-deploy`... irrelevant.\n\nLet me also sanity check `sortedNodeNames` exists in core. grep."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/core",
+              "pattern": "func sortedNodeNames"
+            },
+            "output": "head/core/topology_reconcile.go:1045:func sortedNodeNames(nodes map[string]clabnodes.Node) []string {"
+          }
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/core",
+              "pattern": "func \\(c \\*CLab\\) deployApplyNodes|postDeployApplyNodes\\(|func \\(c \\*CLab\\) postDeployApplyNodes"
+            },
+            "output": "head/core/deploy.go:641:func (c *CLab) deployApplyNodes(ctx context.Context, plan *applyPlan, maxWorkers uint) error {\nhead/core/deploy.go:867:func (c *CLab) postDeployApplyNodes(\nhead/core/apply.go:253:\tif err := c.postDeployApplyNodes(ctx, deployNodeNames, options.skipPostDeploy); err != nil {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578580816
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "Fine. I'm fairly confident there's no blocking defect. Let me do a final consideration of a potentially meaningful P3: **apply with a link IP change on a node that is stopped**. `planStoppedNodes` adds stopped nodes to `startNodeSet`; are they started in `reconcileNodes`? Let me check `reconcileNodes` quickly to ensure startNodeSet nodes are started before `reconcileApplyLinkIPs`. If apply does NOT start stopped nodes (e.g., externally managed), then `ExecFunction` errors and apply fails with \"container network namespace is not available\". Let me grep `startNodeSet` consumption."
+        },
+        {
+          "type": "tool",
+          "tool": "grep",
+          "state": {
+            "status": "completed",
+            "input": {
+              "include": "*.go",
+              "path": "head/core",
+              "pattern": "range .*startNodeSet|startNodeSet\\)"
+            },
+            "output": "head/core/network_mode_test.go:83:\tif got := sortedStringSet(plan.linkRestartNodeSet); !slices.Equal(got, []string{\nhead/core/apply_test.go:796:\tif len(plan.linkRestartNodeSet) != 0 || len(plan.recreatedNodeSet) != 0 {\nhead/core/deploy.go:643:\t\tunionStringSets(plan.addedNodeSet, plan.recreatedNodeSet, plan.startNodeSet),\nhead/core/deploy.go:645:\treturn c.deployNodes(ctx, nodeNames, maxWorkers, plan.startNodeSet)\nhead/core/topology_reconcile.go:62:\t\tlen(p.startNodeSet) == 0 &&\nhead/core/topology_reconcile.go:63:\t\tlen(p.restartNodeSet) == 0 &&\nhead/core/topology_reconcile.go:64:\t\tlen(p.linkRestartNodeSet) == 0 &&\nhead/core/apply.go:60:\tresult.StartedNodes = sortedStringSet(plan.startNodeSet)\nhead/core/apply.go:257:\tif err := c.restartApplyNodes(ctx, plan.linkRestartNodeSet); err != nil {"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578583606
+        }
+      },
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "`deployApplyNodes` includes `startNodeSet` nodes (started via deployNodes with startNodeSet). They're started before reconcile. Good.\n\nExternally managed nodes that are stopped → apply errors earlier in `discoverLiveApplyEndpoints`. Good.\n\nNow, what about **parked nodes** (`parkedNodeSet`) for network-mode sidecars — they're restored in `restoreRecreatedNodes`. Fine.\n\nNow finalize. Findings:\n\nP4: `ExtractDeclaredEndpointIPs` brief-link branch is unreachable for state-loaded links (Ponytail simplicity). Location: head/links/ip_addr.go lines 22-29.\n\nHmm, is it worth also flagging: `docs/manual/kinds/linux.md` — maybe a doc clarity item: the doc should mention that IPs are applied via netlink in the container netns and re-applied on start/restart, and that `clab apply` reconciles changes. The RN/docs: the feature \"apply reconciles link IP changes live\" is user-visible and documented only in robot test. The docs at topo-def-file.md \"IP Addresses\" section doesn't mention apply behavior. P4 docs improvement? It's a reasonable, proportionate suggestion. I'll include as P4? The instruction: \"check that added, changed... user-visible behavior is reflected in relevant docs\". Live apply reconciliation of link IPs is new user-visible behavior (previously, changing link IPs in apply... for other kinds they'd be reconfigured via PostDeploy? not necessarily). I'll add a P3/P4 docs finding — P4.\n\nAlso a P4 about robot fixture exec route referencing stale gateway in applied topology? Skip — low value.\n\nLet me also reconsider a potential P3: in `applyLinkIPOps`, when the lookup fails with non-NotFound error, it `continue`s — fine.\n\nAlso potential P3: `ReconcileLinkIPs` `n.GetShortName()` vs `n.Cfg.ShortName` — fine.\n\nOne more: `linkNetlinkOps` field injection vs. using `netlink.Handle`? vishvananda/netlink has `netlink.NewHandle()` but functions are package-level; the struct seam is OK.\n\nLine numbers for findings:\n- links/ip_addr.go: lines 22-29 (brief branch). Let me count: file lines: 1 package, 2 blank, 3 import, 4 blank, 5 comment, 6 type, 7 IPv4, 8 IPv6, 9 }, 10 blank, 11 comment, 12 comment, 13 func, 14 res, 15 blank, 16 for, 17 if ld==nil, 18 continue, 19 }, 20 blank, 21 raw := ld.Link, 22 if brief..., 23 converted..., 24 if err, 25 continue, 26 }, 27 raw = converted, 28 }. So 21-28.\n- docs: topo-def-file.md line 579 (the note) — head line ~579. The diff hunk `@@ -576,11 +576,11 @@` and the changed line is the 4th line → 579.\n\nCoverage complete: true. Summary."
+        },
+        {
+          "type": "tool",
+          "tool": "read",
+          "state": {
+            "status": "completed",
+            "input": {
+              "limit": 30,
+              "offset": 574,
+              "path": "head/docs/manual/topo-def-file.md"
+            },
+            "output": "///\n\n##### IP Addresses\n\nThe `ipv4` and `ipv6` fields allow for you to set the IPv4 and/or IPv6 address on an interface respectively; directly from the topology file.\n\n/// note\nThe [Nokia SR Linux](../manual/kinds/srl.md), [Arista cEOS](../manual/kinds/ceos.md), [VyOS Networks VyOS](../manual/kinds/vyosnetworks_vyos.md), [Cisco IOL](../manual/kinds/cisco_iol.md), and [Linux container](../manual/kinds/linux.md) kinds support this feature. Contributions to add support for other kinds are welcomed.\n///\n\nRefer to the below example, where we configure some addressing on the node interfaces using the [brief](#brief-format) format where addresses are passed as an ordered list matching the order of which the endpoint interfaces are defined.\n\n```yaml\nname: ip-addr-brief\ntopology:\n  nodes:\n    srl1:\n      kind: nokia_srlinux\n      image: ghcr.io/nokia/srlinux\n    srl2:\n      kind: nokia_srlinux\n      image: ghcr.io/nokia/srlinux\n  links:\n    - endpoints: [\"srl1:e1-1\", \"srl2:e1-1\"]\n      ipv4: [\"192.168.0.1/24\", \"192.168.0.2/24\"]\n      ipv6: [\"2001:db8::1/64\", \"2001:db8::2/64\"]\n    - endpoints: [\"srl1:e1-2\", \"srl2:e1-2\"]\n      ipv4: [\"192.168.2.1/24\"] #(1)!\n```\n\n\n[Continue with byteOffset=23926]"
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "assistant",
+        "time": {
+          "created": 1797578590111
+        }
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "```json\n{\n  \"version\": 1,\n  \"findings\": [\n    {\n      \"priority\": \"P4\",\n      \"title\": \"Brief-link branch in `ExtractDeclaredEndpointIPs` is unreachable for state-loaded links\",\n      \"location\": {\n        \"revision\": \"head\",\n        \"path\": \"links/ip_addr.go\",\n        \"start\": 21,\n        \"end\": 28\n      },\n      \"problem\": \"`ExtractDeclaredEndpointIPs` accepts `*LinkBriefRaw` and converts it with `ToTypeSpecificRawLink`, but every `LinkDefinition` that reaches this function comes from `plan.state.Topology.Links`, which is populated by `LoadState` through `LinkDefinition.UnmarshalYAML`. That unmarshaller already converts brief links into a concrete `RawLink` (and `MarshalYAML` emits `type: veth` for them), so the `*LinkBriefRaw` case can never match for persisted state. The only callers exercising this branch are the new unit tests, which therefore validate a code path production never takes, and the silent `continue` on conversion error hides a failure that cannot occur.\",\n      \"trigger\": \"Any `clab apply` that reconciles link IPs on a `linux` node loads the previous topology from the state file; the parsed links are already type-specific raw links.\",\n      \"impact\": \"Eight lines of defensive code and test fixtures that do not correspond to a reachable state add maintenance surface without behavior benefit, contrary to the repository's simplicity rules.\",\n      \"suggestion\": \"Drop the `*LinkBriefRaw` conversion and rely on the type switch in `netemEndpoints` for the already-converted raw links, adjusting `TestExtractDeclaredEndpointIPs` to build `*LinkVEthRaw` definitions with per-endpoint `IPv4`/`IPv6` strings (optionally keeping one brief case only if a programmatic caller is expected).\"\n    },\n    {\n      \"priority\": \"P4\",\n      \"title\": \"Document live `apply` reconciliation and start/restart re-application of link IPs for `linux`\",\n      \"location\": {\n        \"revision\": \"head\",\n        \"path\": \"docs/manual/topo-def-file.md\",\n        \"start\": 579,\n        \"end\": 579\n      },\n      \"problem\": \"The PR adds user-visible behavior beyond kind support: for `linux` nodes, declared link IPs are now installed from the host via netlink during post-deploy, re-applied on `start`/`restart` before `exec` commands run, and `clab apply` adds, replaces, or removes previously declared addresses without recreating the node (and skips this when `--skip-post-deploy` is set). None of this is mentioned in the IP Addresses section or in `docs/manual/kinds/linux.md`; the only description is the new Robot suite.\",\n      \"trigger\": \"A user changes or removes `ipv4`/`ipv6` on an existing link and runs `clab apply`, or deploys with `--skip-post-deploy` and expects addresses to be present.\",\n      \"impact\": \"Users cannot discover from the manual that `apply` mutates interface addressing in running `linux` containers, that manually added addresses are preserved while previously declared ones are removed, or that `--skip-post-deploy` suppresses this; expectations around exec ordering after `start` are also undocumented.\",\n      \"suggestion\": \"Add a short paragraph to the IP Addresses section (or `docs/manual/kinds/linux.md`) stating that for `linux` nodes addresses are applied in the container network namespace after deploy, re-applied on `start`/`restart` before `exec` runs, reconciled by `clab apply` against the previously deployed topology, and skipped when `--skip-post-deploy` is used.\"\n    }\n  ],\n  \"summary\": \"The PR adds declarative link `ipv4`/`ipv6` support for the `linux` kind: `PostDeploy` and the new `linux.RestoreEndpoints` apply addresses via netlink inside the container namespace, `apply` calls `reconcileApplyLinkIPs` to add/replace/remove addresses against the previous topology stored in the lab state, and `DefaultNode` now dispatches `RestoreEndpoints` through `OverwriteNode` so kind overrides run on `Start`/`Stop`. It also propagates `ipv4`/`ipv6` to the veth component of `vxlan-stitch` links, adds unit tests, a Robot suite with two topology fixtures, and updates the kind documentation. Source tracing of `apply`, `planApply`, state round-tripping, `netemEndpoints`, `ExecFunction`, and the `sros`/`linux` overrides found no blocking defects in this range.\",\n  \"coverage\": {\n    \"complete\": true,\n    \"notes\": [\n      \"Verified that links persisted in `LabState` are converted from brief form by `LinkDefinition.UnmarshalYAML` and round-trip via `MarshalYAML`, so `netemEndpoints` covers all raw link types including `vxlan`/`vxlan-stitch` (`*LinkVxlanRaw`), `host`, `mgmt-net`, `macvlan`, `dummy`, `veth`, and `veth-stitch`.\",\n      \"Traced `apply` paths: `plan.empty()` and the active path each call `reconcileApplyLinkIPs` once after stopped nodes are started and restarted/recreated nodes have restored endpoints; state is written only after reconciliation succeeds, so a failed reconcile is retried on the next apply with the old baseline.\",\n      \"Checked the `restoreEndpoints` dispatch change against the only other `RestoreEndpoints` override (`sros`); for standalone and distributed card nodes the override reduces to `DefaultNode.RestoreEndpoints`, so no behavior change for that kind.\",\n      \"Confirmed `reconcileApplyLinkIPs` skips nodes without a joinable namespace only via earlier apply guards; stopped nodes are added to `startNodeSet` and started by `deployApplyNodes` before reconciliation.\",\n      \"No tests or benchmarks were executed; review is source-only over the supplied diff range and surrounding code.\"\n    ]\n  }\n}\n```"
+        }
+      ]
     }
-  ]
+  ],
+  "report": "# ToFaRev review\n\nReview complete within the supplied scope.\n\nSource inspection only; PR code, tests, and benchmarks were not executed.\n\n## TL;DR\n\nThe PR adds declarative link `ipv4`/`ipv6` support for the `linux` kind&#58; `PostDeploy` and the new `linux.RestoreEndpoints` apply addresses via netlink inside the container namespace, `apply` calls `reconcileApplyLinkIPs` to add/replace/remove addresses against the previous topology stored in the lab state, and `DefaultNode` now dispatches `RestoreEndpoints` through `OverwriteNode` so kind overrides run on `Start`/`Stop`. It also propagates `ipv4`/`ipv6` to the veth component of `vxlan-stitch` links, adds unit tests, a Robot suite with two topology fixtures, and updates the kind documentation. Source tracing of `apply`, `planApply`, state round-tripping, `netemEndpoints`, `ExecFunction`, and the `sros`/`linux` overrides found no blocking defects in this range.\n\n| Finding | Location |\n| --- | --- |\n| **P4 - Brief-link branch in `ExtractDeclaredEndpointIPs` is unreachable for state-loaded links** | [links/ip&#95;addr.go:21-28](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/links/ip_addr.go#L21-L28) |\n| **P4 - Document live `apply` reconciliation and `start`/`restart` re-application of link IPs for `linux`** | [docs/manual/topo-def-file.md:579-579](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/docs/manual/topo-def-file.md#L579-L579) |\n\n## P4 - Brief-link branch in `ExtractDeclaredEndpointIPs` is unreachable for state-loaded links\n\n**Location:** [links/ip&#95;addr.go:21-28](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/links/ip_addr.go#L21-L28)\n\n**Problem:** `ExtractDeclaredEndpointIPs` accepts `*LinkBriefRaw` and converts it with `ToTypeSpecificRawLink`, but every `LinkDefinition` that reaches this function comes from `plan.state.Topology.Links`, which is populated by `LoadState` through `LinkDefinition.UnmarshalYAML`. That unmarshaller already converts brief links into a concrete `RawLink` &#40;and `MarshalYAML` emits `type: veth` for them&#41;, so the `*LinkBriefRaw` case can never match for persisted state. The only callers exercising this branch are the new unit tests, which therefore validate a code path production never takes, and the silent `continue` on conversion error hides a failure that cannot occur.\n\n**Trigger:** Any `clab apply` that reconciles link IPs on a `linux` node loads the previous topology from the state file; the parsed links are already type-specific raw links.\n\n**Impact:** Eight lines of defensive code and test fixtures that do not correspond to a reachable state add maintenance surface without behavior benefit, contrary to the repository&#39;s simplicity rules.\n\n**Suggested correction:** Drop the `*LinkBriefRaw` conversion and rely on the type switch in `netemEndpoints` for the already-converted raw links, adjusting `TestExtractDeclaredEndpointIPs` to build `*LinkVEthRaw` definitions with per-endpoint `IPv4`/`IPv6` strings &#40;optionally keeping one brief case only if a programmatic caller is expected&#41;.\n\n\n## P4 - Document live `apply` reconciliation and `start`/`restart` re-application of link IPs for `linux`\n\n**Location:** [docs/manual/topo-def-file.md:579-579](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/docs/manual/topo-def-file.md#L579-L579)\n\n**Problem:** The PR adds user-visible behavior beyond kind support&#58; for `linux` nodes, declared link IPs are now installed from the `host` via netlink during post-deploy, re-applied on `start`/`restart` before `exec` commands run, and `clab apply` adds, replaces, or removes previously declared addresses without recreating the node &#40;and skips this when `--skip-post-deploy` is set&#41;. None of this is mentioned in the IP Addresses section or in [`docs/manual/kinds/linux.md`](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/docs/manual/kinds/linux.md#L1-L1); the only description is the new Robot suite.\n\n**Trigger:** A user changes or removes `ipv4`/`ipv6` on an existing link and runs `clab apply`, or deploys with `--skip-post-deploy` and expects addresses to be present.\n\n**Impact:** Users cannot discover from the manual that `apply` mutates interface addressing in running `linux` containers, that manually added addresses are preserved while previously declared ones are removed, or that `--skip-post-deploy` suppresses this; expectations around `exec` ordering after `start` are also undocumented.\n\n**Suggested correction:** Add a short paragraph to the IP Addresses section &#40;or [`docs/manual/kinds/linux.md`](https://github.com/srl-labs/containerlab/blob/04a0cad35b18b7225ee15d5c74e846bac10f8d23/docs/manual/kinds/linux.md#L1-L1)&#41; stating that for `linux` nodes addresses are applied in the container network namespace after deploy, re-applied on `start`/`restart` before `exec` runs, reconciled by `clab apply` against the previously deployed topology, and skipped when `--skip-post-deploy` is used.\n\n\n## Coverage\n\n- Verified that links persisted in `LabState` are converted from brief form by `LinkDefinition.UnmarshalYAML` and round-trip via `MarshalYAML`, so `netemEndpoints` covers all raw link types including `vxlan`/`vxlan-stitch` &#40;`*LinkVxlanRaw`&#41;, `host`, `mgmt-net`, `macvlan`, `dummy`, `veth`, and `veth-stitch`.\n- Traced `apply` paths&#58; `plan.empty()` and the active path each call `reconcileApplyLinkIPs` once after stopped nodes are started and restarted/recreated nodes have restored endpoints; state is written only after reconciliation succeeds, so a failed reconcile is retried on the next `apply` with the old baseline.\n- Checked the `restoreEndpoints` dispatch change against the only other `RestoreEndpoints` override &#40;`sros`&#41;; for standalone and distributed card nodes the override reduces to `DefaultNode.RestoreEndpoints`, so no behavior change for that kind.\n- Confirmed `reconcileApplyLinkIPs` skips nodes without a joinable namespace only via earlier `apply` guards; stopped nodes are added to `startNodeSet` and started by `deployApplyNodes` before reconciliation.\n- No tests or benchmarks were executed; review is source-only over the supplied diff range and surrounding code.\n\n---\nPowered by <a href=\"https://tokenfactory.nebius.com/\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://raw.githubusercontent.com/hellt/tofarev/11341daf301af9b89b711528df08d0a9e9139bca/assets/nebius-token-factory-dark.svg\"><img src=\"https://raw.githubusercontent.com/hellt/tofarev/11341daf301af9b89b711528df08d0a9e9139bca/assets/nebius-token-factory-light.svg\" alt=\"Nebius Token Factory\" height=\"22\" align=\"absmiddle\"></picture></a>\n\n```json\n{\n  \"version\": 1,\n  \"findings\": [\n    {\n      \"priority\": \"P4\",\n      \"title\": \"Brief-link branch in `ExtractDeclaredEndpointIPs` is unreachable for state-loaded links\",\n      \"location\": {\n        \"revision\": \"head\",\n        \"path\": \"links/ip_addr.go\",\n        \"start\": 21,\n        \"end\": 28\n      },\n      \"problem\": \"`ExtractDeclaredEndpointIPs` accepts `*LinkBriefRaw` and converts it with `ToTypeSpecificRawLink`, but every `LinkDefinition` that reaches this function comes from `plan.state.Topology.Links`, which is populated by `LoadState` through `LinkDefinition.UnmarshalYAML`. That unmarshaller already converts brief links into a concrete `RawLink` (and `MarshalYAML` emits `type: veth` for them), so the `*LinkBriefRaw` case can never match for persisted state. The only callers exercising this branch are the new unit tests, which therefore validate a code path production never takes, and the silent `continue` on conversion error hides a failure that cannot occur.\",\n      \"trigger\": \"Any `clab apply` that reconciles link IPs on a `linux` node loads the previous topology from the state file; the parsed links are already type-specific raw links.\",\n      \"impact\": \"Eight lines of defensive code and test fixtures that do not correspond to a reachable state add maintenance surface without behavior benefit, contrary to the repository's simplicity rules.\",\n      \"suggestion\": \"Drop the `*LinkBriefRaw` conversion and rely on the type switch in `netemEndpoints` for the already-converted raw links, adjusting `TestExtractDeclaredEndpointIPs` to build `*LinkVEthRaw` definitions with per-endpoint `IPv4`/`IPv6` strings (optionally keeping one brief case only if a programmatic caller is expected).\"\n    },\n    {\n      \"priority\": \"P4\",\n      \"title\": \"Document live `apply` reconciliation and `start`/`restart` re-application of link IPs for `linux`\",\n      \"location\": {\n        \"revision\": \"head\",\n        \"path\": \"docs/manual/topo-def-file.md\",\n        \"start\": 579,\n        \"end\": 579\n      },\n      \"problem\": \"The PR adds user-visible behavior beyond kind support: for `linux` nodes, declared link IPs are now installed from the `host` via netlink during post-deploy, re-applied on `start`/`restart` before `exec` commands run, and `clab apply` adds, replaces, or removes previously declared addresses without recreating the node (and skips this when `--skip-post-deploy` is set). None of this is mentioned in the IP Addresses section or in `docs/manual/kinds/linux.md`; the only description is the new Robot suite.\",\n      \"trigger\": \"A user changes or removes `ipv4`/`ipv6` on an existing link and runs `clab apply`, or deploys with `--skip-post-deploy` and expects addresses to be present.\",\n      \"impact\": \"Users cannot discover from the manual that `apply` mutates interface addressing in running `linux` containers, that manually added addresses are preserved while previously declared ones are removed, or that `--skip-post-deploy` suppresses this; expectations around `exec` ordering after `start` are also undocumented.\",\n      \"suggestion\": \"Add a short paragraph to the IP Addresses section (or `docs/manual/kinds/linux.md`) stating that for `linux` nodes addresses are applied in the container network namespace after deploy, re-applied on `start`/`restart` before `exec` runs, reconciled by `clab apply` against the previously deployed topology, and skipped when `--skip-post-deploy` is used.\"\n    }\n  ],\n  \"summary\": \"The PR adds declarative link `ipv4`/`ipv6` support for the `linux` kind: `PostDeploy` and the new `linux.RestoreEndpoints` apply addresses via netlink inside the container namespace, `apply` calls `reconcileApplyLinkIPs` to add/replace/remove addresses against the previous topology stored in the lab state, and `DefaultNode` now dispatches `RestoreEndpoints` through `OverwriteNode` so kind overrides run on `Start`/`Stop`. It also propagates `ipv4`/`ipv6` to the veth component of `vxlan-stitch` links, adds unit tests, a Robot suite with two topology fixtures, and updates the kind documentation. Source tracing of `apply`, `planApply`, state round-tripping, `netemEndpoints`, `ExecFunction`, and the `sros`/`linux` overrides found no blocking defects in this range.\",\n  \"coverage\": {\n    \"complete\": true,\n    \"notes\": [\n      \"Verified that links persisted in `LabState` are converted from brief form by `LinkDefinition.UnmarshalYAML` and round-trip via `MarshalYAML`, so `netemEndpoints` covers all raw link types including `vxlan`/`vxlan-stitch` (`*LinkVxlanRaw`), `host`, `mgmt-net`, `macvlan`, `dummy`, `veth`, and `veth-stitch`.\",\n      \"Traced `apply` paths: `plan.empty()` and the active path each call `reconcileApplyLinkIPs` once after stopped nodes are started and restarted/recreated nodes have restored endpoints; state is written only after reconciliation succeeds, so a failed reconcile is retried on the next `apply` with the old baseline.\",\n      \"Checked the `restoreEndpoints` dispatch change against the only other `RestoreEndpoints` override (`sros`); for standalone and distributed card nodes the override reduces to `DefaultNode.RestoreEndpoints`, so no behavior change for that kind.\",\n      \"Confirmed `reconcileApplyLinkIPs` skips nodes without a joinable namespace only via earlier `apply` guards; stopped nodes are added to `startNodeSet` and started by `deployApplyNodes` before reconciliation.\",\n      \"No tests or benchmarks were executed; review is source-only over the supplied diff range and surrounding code.\"\n    ]\n  }\n}\n```"
 }
